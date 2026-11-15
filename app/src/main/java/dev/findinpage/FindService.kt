@@ -1,0 +1,313 @@
+package dev.findinpage
+
+import android.accessibilityservice.AccessibilityButtonController
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import dev.findinpage.core.Box
+import dev.findinpage.core.FindEngine
+import dev.findinpage.ui.FindBar
+import dev.findinpage.ui.HandleOverlay
+import dev.findinpage.ui.HighlightOverlay
+import dev.findinpage.ui.ResultsSheet
+
+/**
+ * The accessibility service that hosts everything floating over other apps: the edge
+ * handle, the find bar, the highlights and the results list.
+ *
+ * It needs to be an accessibility service for three things no ordinary app can do: read
+ * the text other apps show, scroll them, and draw over them without a separate permission.
+ */
+class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, ResultsSheet.Listener {
+
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: Prefs
+    private val main = Handler(Looper.getMainLooper())
+
+    private var handle: HandleOverlay? = null
+    private var engine: FindEngine? = null
+    private var bar: FindBar? = null
+    private var marks: HighlightOverlay? = null
+    private var sheet: ResultsSheet? = null
+    private var state: FindEngine.UiState? = null
+    private var markCount = 0
+    private var debugCommands: BroadcastReceiver? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        wm = getSystemService(WindowManager::class.java)
+        prefs = Prefs(this)
+        listen(false)
+        syncSystemButton()
+        handle = HandleOverlay(this, wm, prefs) { openBar() }
+        syncHandle()
+        accessibilityButtonController.registerAccessibilityButtonCallback(
+            object : AccessibilityButtonController.AccessibilityButtonCallback() {
+                override fun onClicked(controller: AccessibilityButtonController) = toggleBar()
+            }
+        )
+        if (BuildConfig.DEBUG) registerDebugCommands()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        engine?.onEvent(event)
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        handle?.reposition()
+        bar?.onScreenChanged()
+        engine?.refresh()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        tearDown()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        tearDown()
+        super.onDestroy()
+    }
+
+    private fun tearDown() {
+        // Drop the handle first so closing the bar does not try to bring it back.
+        handle?.hide()
+        handle = null
+        closeBar()
+        debugCommands?.let { runCatching { unregisterReceiver(it) } }
+        debugCommands = null
+        if (instance === this) instance = null
+    }
+
+    // ------------------------------------------------------------ open / close
+
+    fun openBar() {
+        bar?.let {
+            it.setTyping(true)
+            return
+        }
+        listen(true)
+        handle?.hide()
+        engine = FindEngine(this, this)
+        marks = HighlightOverlay(this, wm).also { it.show() }
+        bar = FindBar(this, wm, this).also {
+            it.setRecents(prefs.recents)
+            it.show()
+        }
+    }
+
+    fun closeBar() {
+        val open = bar ?: return
+        sheet?.hide()
+        sheet = null
+        engine?.shutdown()
+        engine = null
+        marks?.hide()
+        marks = null
+        open.hide()
+        bar = null
+        state = null
+        listen(false)
+        syncHandle()
+    }
+
+    fun toggleBar() {
+        if (bar == null) openBar() else closeBar()
+    }
+
+    /** Opened from the quick settings tile: get the notification shade out of the way first. */
+    fun openFromShade() {
+        if (Build.VERSION.SDK_INT >= 31) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        else performGlobalAction(GLOBAL_ACTION_BACK)
+        main.postDelayed({ openBar() }, SHADE_DELAY)
+    }
+
+    /** Shows or hides the edge handle to match the setting. */
+    fun syncHandle() {
+        if (prefs.handleEnabled && bar == null) handle?.show() else handle?.hide()
+    }
+
+    /** Asks the system for its accessibility button, or gives it back, to match the setting. */
+    fun syncSystemButton() {
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON
+        info.flags = if (prefs.systemButton) info.flags or flag else info.flags and flag.inv()
+        serviceInfo = info
+    }
+
+    /** Scroll and content events are only needed while a search is on; they are frequent, so drop them otherwise. */
+    private fun listen(on: Boolean) {
+        val info = serviceInfo ?: return
+        info.eventTypes = if (on) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        } else {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        }
+        serviceInfo = info
+    }
+
+    // ------------------------------------------------------------- engine host
+
+    override fun render(state: FindEngine.UiState, marks: List<FindEngine.Mark>) {
+        if (BuildConfig.DEBUG && (state != this.state || marks.size != markCount)) {
+            Log.d(TAG, "state=$state marks=${marks.size}")
+        }
+        this.state = state
+        markCount = marks.size
+        bar?.render(state)
+        this.marks?.set(marks)
+        val open = sheet
+        val e = engine
+        if (open != null && open.shown && e != null) open.update(state.query, e.rows(), state.more)
+    }
+
+    override fun hideMarks() {
+        marks?.clear()
+    }
+
+    override fun obstruction(top: Boolean): Box? = bar?.obstruction(top)
+
+    override fun dockBar(top: Boolean) {
+        bar?.dock(top)
+    }
+
+    override fun showResults() {
+        val e = engine ?: return
+        val s = state ?: return
+        if (s.query.isBlank()) return
+        bar?.setTyping(false)
+        val view = sheet ?: ResultsSheet(this, wm, this).also { sheet = it }
+        view.show(s.query, e.rows(), e.hasMore())
+    }
+
+    // ---------------------------------------------------------------- find bar
+
+    override fun onQuery(text: String) {
+        engine?.setQuery(text)
+    }
+
+    override fun onSubmit() {
+        remember()
+        engine?.submit()
+    }
+
+    override fun onNext(wasTyping: Boolean) {
+        remember()
+        engine?.next(wasTyping)
+    }
+
+    override fun onPrev(wasTyping: Boolean) {
+        remember()
+        engine?.prev(wasTyping)
+    }
+
+    override fun onStop() {
+        engine?.stop()
+    }
+
+    override fun onClose() = closeBar()
+
+    override fun onCounter() = showResults()
+
+    override fun onOutsideTouch() {
+        engine?.onOutsideTouch()
+    }
+
+    private fun remember() {
+        val open = bar ?: return
+        if (open.text.isBlank()) return
+        prefs.addRecent(open.text)
+        open.setRecents(prefs.recents)
+    }
+
+    // ------------------------------------------------------------ results list
+
+    override fun onPick(id: Int) {
+        sheet?.hide()
+        engine?.jumpTo(id)
+    }
+
+    override fun onSweep() {
+        sheet?.hide()
+        engine?.sweep()
+    }
+
+    override fun onDismiss() {
+        sheet?.hide()
+    }
+
+    // ------------------------------------------------------------------- debug
+
+    /**
+     * Debug builds only: lets the find bar be driven from a computer, which is how it is
+     * tested on an emulator (adb cannot type Chinese into a text field).
+     *
+     *     adb shell am broadcast -a dev.findinpage.DEBUG --es cmd query --es q 退款
+     */
+    private fun registerDebugCommands() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.getStringExtra("cmd")) {
+                    "open" -> openBar()
+                    "close" -> closeBar()
+                    "query" -> {
+                        openBar()
+                        bar?.setText(intent.getStringExtra("q") ?: "")
+                    }
+                    "submit" -> bar?.submit()
+                    "next" -> bar?.let { b ->
+                        val was = b.typing
+                        b.setTyping(false)
+                        onNext(was)
+                    }
+                    "prev" -> bar?.let { b ->
+                        val was = b.typing
+                        b.setTyping(false)
+                        onPrev(was)
+                    }
+                    "sweep" -> engine?.sweep()
+                    "results" -> showResults()
+                    "stop" -> engine?.stop()
+                    "tree" -> engine?.dumpTree()
+                    "dump" -> {
+                        Log.i(TAG, "dump state=$state")
+                        engine?.rows()?.forEach {
+                            Log.i(TAG, "dump row #${it.id} screen=${it.screen}${if (it.current) " *" else ""} ${it.before}[${it.text}]${it.after}")
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(ACTION_DEBUG)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver, filter)
+        debugCommands = receiver
+    }
+
+    companion object {
+        private const val TAG = "FindInPage"
+        private const val ACTION_DEBUG = "dev.findinpage.DEBUG"
+        private const val SHADE_DELAY = 450L
+
+        /** The running service, or null when it is not enabled in the system settings. */
+        var instance: FindService? = null
+            private set
+    }
+}

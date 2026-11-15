@@ -1,0 +1,1051 @@
+package dev.findinpage.core
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import dev.findinpage.BuildConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * The find session: what is being searched for, which occurrences are known, which one is
+ * current, and how to get to the next one, scrolling the page when this screen has no more.
+ *
+ * Everything here runs on the main thread except reading the screen, which is slow and is
+ * done on its own thread.
+ */
+class FindEngine(private val service: AccessibilityService, private val host: Host) {
+
+    interface Host {
+        fun render(state: UiState, marks: List<Mark>)
+
+        /** Take the highlights down at once; the page is about to move under them. */
+        fun hideMarks()
+
+        /** Screen area the find bar covers when docked at the top or the bottom, if known. */
+        fun obstruction(top: Boolean): Box?
+
+        fun dockBar(top: Boolean)
+
+        fun showResults()
+    }
+
+    enum class Notice { NONE, NOT_ON_SCREEN, NOT_FOUND, AT_BOTTOM, AT_TOP, GAVE_UP, UNREADABLE }
+
+    enum class Activity { NONE, SEEKING, SWEEPING, TRAVELLING }
+
+    data class UiState(
+        val query: String,
+        /** False until the screen has been read for the current query. */
+        val ready: Boolean,
+        /** 1-based position of the current occurrence among the known ones; 0 when there is none. */
+        val index: Int,
+        val count: Int,
+        /** Parts of the page have not been read yet, so [count] may grow. */
+        val more: Boolean,
+        val activity: Activity,
+        val direction: Int,
+        val pages: Int,
+        val notice: Notice,
+    )
+
+    class Mark(val box: Box, val current: Boolean, val coarse: Boolean)
+
+    class Row(
+        val id: Int,
+        val before: String,
+        val text: String,
+        val after: String,
+        /** Which screenful of the page it is on, from 1; 0 for text outside the scrolling area. */
+        val screen: Int,
+        val current: Boolean,
+    )
+
+    private enum class Step { MOVED, BLOCKED, CANCELLED, FAILED }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val readerThread = HandlerThread("find-reader").apply { start() }
+    private val readerDispatcher = Handler(readerThread.looper).asCoroutineDispatcher()
+    private val reader = ScreenReader(service)
+    private val scroller = Scroller(service)
+    private val density = service.resources.displayMetrics.density
+
+    private var query = ""
+    private val list = MatchList()
+    private var visible: List<Match> = emptyList()
+    private var loose: List<Hit> = emptyList()
+    private var cur: Match? = null
+
+    private var snap: Snapshot? = null
+    private var container: AccessibilityNodeInfo? = null
+
+    /** How far the page is scrolled relative to where this session started tracking it. */
+    private var offset = 0f
+
+    /** The parts of the page read so far, in the same coordinates as [offset]. */
+    private val spans = Spans()
+
+    /** Where the page starts and ends, once seen. */
+    private var topAt: Float? = null
+    private var bottomAt: Float? = null
+
+    /** [offset] was carried through reads taken while the page was moving and may be a little off. */
+    private var drifted = false
+
+    /** Bumped whenever tracking starts over, so long operations notice the page changed under them. */
+    private var epoch = 0
+
+    /** Text nodes seen to stay put while the page scrolled under them (sticky headers and the like). */
+    private val pinned = HashSet<Long>()
+
+    private var ready = false
+    private var unreadable = false
+    private var notice = Notice.NONE
+    private var activity = Activity.NONE
+    private var direction = 1
+    private var pages = 0
+    private var dockTop = false
+
+    /**
+     * Held from the moment a scroll of ours starts until the page has been read again.
+     * A page that moved without being read would throw off every position worked out after
+     * it, so that stretch is never interrupted and never overlaps with another read.
+     */
+    private val moving = Mutex()
+
+    private var op: Job? = null
+    private var refreshJob: Job? = null
+    private var refreshAgain = false
+    private var busy = false
+    private var detailRetries = 0
+
+    private var lastScrollAt = 0L
+
+    /** Whether anything in the app reported scrolling since the last read. */
+    private var scrollSeen = false
+    private var eventDy = 0
+    private var lastScrollY = -1
+    private var gestureUntil = 0L
+    private var touchesThisDrag = 0
+
+    // ---------------------------------------------------------------- commands
+
+    fun setQuery(text: String) {
+        if (text == query) return
+        query = text
+        cancelOp()
+        refreshJob?.cancel()
+        startOver()
+        snap = null
+        visible = emptyList()
+        loose = emptyList()
+        ready = false
+        notice = Notice.NONE
+        detailRetries = 0
+        publish()
+        scheduleRefresh(if (text.isBlank()) 0 else TYPING_DELAY)
+    }
+
+    /** The search key: go to the first occurrence, looking further down if this screen has none. */
+    fun submit() = launchOp {
+        if (query.isBlank()) return@launchOp
+        keyboardPause()
+        val c = cur
+        if (c != null) travelTo(c) else go(1)
+    }
+
+    /** [afterKeyboard]: the keyboard was open a moment ago and is closing. */
+    fun next(afterKeyboard: Boolean = false) = launchOp {
+        if (afterKeyboard) keyboardPause()
+        go(1)
+    }
+
+    fun prev(afterKeyboard: Boolean = false) = launchOp {
+        if (afterKeyboard) keyboardPause()
+        go(-1)
+    }
+
+    /** While the keyboard closes, the find bar drops to the screen edge and the app may lay out again. */
+    private suspend fun keyboardPause() {
+        delay(KEYBOARD_DELAY)
+        integrate(read(fresh = true), null)
+        publish()
+    }
+
+    fun jumpTo(id: Int) = launchOp {
+        val m = list.items.firstOrNull { it.id == id } ?: return@launchOp
+        delay(OVERLAY_DELAY) // the results list is closing; touches must not land on it
+        awaitQuiet()
+        notice = Notice.NONE
+        cur = m
+        publish()
+        travelTo(m)
+    }
+
+    /**
+     * Reads the whole page: from what is on screen down to the end, then back up from where
+     * that stretch began to the top. Ends where it started and shows the results.
+     */
+    fun sweep() = launchOp {
+        if (query.isBlank()) return@launchOp
+        delay(OVERLAY_DELAY)
+        awaitQuiet()
+        ensureRead()
+        val home = cur
+        val startEpoch = epoch
+        activity = Activity.SWEEPING
+        pages = 0
+        notice = Notice.NONE
+        var stopped = false
+        for (dir in intArrayOf(1, -1)) {
+            direction = dir
+            publish()
+            while (!stopped) {
+                val here = hereSpan() ?: break
+                val frontier = (if (dir > 0) here.to.takeUnless { reachesBottom(here) }
+                else here.from.takeUnless { reachesTop(here) }) ?: break
+                if (!approach(dir, frontier)) {
+                    stopped = true
+                    break
+                }
+                val r = step(dir, Float.MAX_VALUE)
+                if (epoch != startEpoch || r == Step.CANCELLED || r == Step.FAILED) stopped = true
+                pages++
+                if (pages >= MAX_SWEEP_PAGES) stopped = true
+                publish()
+            }
+            if (stopped) break
+        }
+        activity = Activity.NONE
+        if (epoch == startEpoch && !stopped) {
+            val back = home?.takeIf { it in list.items } ?: list.items.firstOrNull()
+            if (back != null) {
+                cur = back
+                publish()
+                travelTo(back)
+            }
+        }
+        publish()
+        host.showResults()
+    }
+
+    fun stop() {
+        if (op == null) return
+        cancelOp()
+        publish()
+        scheduleRefresh(AFTER_OP_DELAY)
+    }
+
+    /** A touch landed outside the find bar. While auto-scrolling that means "stop". */
+    fun onOutsideTouch() {
+        if (activity == Activity.NONE) return
+        // Each drag of ours shows up here once, when its finger goes down. Anything else,
+        // between drags or on top of one, is the user.
+        val ours = SystemClock.uptimeMillis() <= gestureUntil && ++touchesThisDrag == 1
+        trace { "outside touch: activity=$activity ours=$ours" }
+        if (!ours) stop()
+    }
+
+    fun refresh() {
+        if (query.isNotBlank()) scheduleRefresh(0)
+    }
+
+    fun rows(): List<Row> {
+        val height = snap?.viewport?.height?.takeIf { it > 0f } ?: 1f
+        val origin = topAt ?: spans.first()?.from ?: 0f
+        return list.items.map { m ->
+            val screen = if (m.zone == Zone.SCROLL) max(1, floor((m.top - origin) / height).toInt() + 1) else 0
+            Row(m.id, m.before, m.text, m.after, screen, m === cur)
+        }
+    }
+
+    /** True while parts of the page are still unread. */
+    fun hasMore(): Boolean = snap != null && !complete()
+
+    /** Debug aid: writes the text nodes of the window being searched to the log. */
+    fun dumpTree() {
+        scope.launch { withContext(readerDispatcher) { reader.dump() } }
+    }
+
+    fun shutdown() {
+        scope.cancel()
+        readerThread.quitSafely()
+    }
+
+    // ------------------------------------------------------------------ events
+
+    fun onEvent(event: AccessibilityEvent) {
+        // Our own overlays produce events too; only the window being searched matters.
+        // (Compared by window, not by package, so the app's own demo pages can be searched.)
+        if (event.packageName == service.packageName && event.windowId != snap?.windowId) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                lastScrollAt = SystemClock.uptimeMillis()
+                scrollSeen = true
+                val page = trackScroll(event)
+                if (busy || query.isBlank()) return
+                if (page) host.hideMarks()
+                scheduleRefresh(SCROLL_DELAY)
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                if (!busy && query.isNotBlank()) scheduleRefresh(CONTENT_DELAY)
+            }
+        }
+    }
+
+    /** Adds up how far the page says it scrolled. Returns true when the event is about the page itself. */
+    private fun trackScroll(event: AccessibilityEvent): Boolean {
+        val page = container ?: return false
+        val source = runCatching { event.source }.getOrNull() ?: return false
+        if (source != page) return false
+        val reported = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY.takeIf { it != -1 } ?: 0 else 0
+        val delta = if (event.maxScrollY > 0) {
+            // Plain scrolling views and web pages report where they are. Prefer that: while
+            // coasting, some views report each change twice, which doubles the distance.
+            val moved = if (lastScrollY >= 0) event.scrollY - lastScrollY else reported
+            lastScrollY = event.scrollY
+            moved
+        } else {
+            reported
+        }
+        eventDy += delta
+        return true
+    }
+
+    // ----------------------------------------------------------------- reading
+
+    private fun scheduleRefresh(delayMs: Long) {
+        if (busy) return
+        if (refreshJob?.isActive == true) {
+            refreshAgain = true
+            return
+        }
+        refreshJob = scope.launch {
+            delay(delayMs)
+            do {
+                refreshAgain = false
+                if (moving.isLocked) break // a scroll of ours is under way and will read the page itself
+                val inMotion = SystemClock.uptimeMillis() - lastScrollAt < MOVING_WINDOW
+                integrate(read(fresh = false), null, settled = !inMotion)
+                publish(showMarks = !inMotion)
+                when {
+                    inMotion -> {
+                        refreshAgain = true
+                        delay(MOVING_PAUSE)
+                    }
+                    snap?.pendingDetail == true && detailRetries < MAX_DETAIL_RETRIES -> {
+                        detailRetries++
+                        refreshAgain = true
+                        delay(DETAIL_PAUSE)
+                    }
+                    refreshAgain -> delay(IDLE_PAUSE) // apps that change constantly must not keep us spinning
+                }
+            } while (refreshAgain)
+        }
+    }
+
+    private suspend fun read(fresh: Boolean): ScreenReader.Result? {
+        val q = query
+        return withContext(readerDispatcher) {
+            try {
+                reader.read(q, fresh)
+            } catch (e: Exception) {
+                Log.w(TAG, "reading the screen failed", e)
+                null
+            }
+        }
+    }
+
+    private suspend fun ensureRead() {
+        if (snap == null || !ready || drifted) integrate(read(fresh = false), null)
+    }
+
+    /**
+     * Folds a new read into the session: works out how far the page moved since the last
+     * one, then updates the known occurrences.
+     *
+     * [nominal] is how far we tried to scroll, used only when the movement cannot be measured.
+     * [settled] is false for a read taken while the page was still moving: text read at the
+     * start and at the end of such a read is from slightly different moments, so it is used
+     * to keep track of the page position and for nothing else.
+     */
+    private fun integrate(result: ScreenReader.Result?, nominal: Float?, settled: Boolean = true) {
+        val s = result?.snapshot
+        val prev = snap
+        ready = true
+        if (s == null) {
+            unreadable = true
+            snap = null
+            container = null
+            visible = emptyList()
+            loose = emptyList()
+            startOver()
+            return
+        }
+        unreadable = false
+
+        var reset = prev == null || prev.windowId != s.windowId || (prev.viewport == null) != (s.viewport == null)
+        var exact = true
+        if (!reset) {
+            var dy = Shift.measure(prev!!.anchors, s.anchors, nominal?.toInt(), pinned)?.toFloat()
+            if (dy != null && settled && abs(dy) >= PINNED_MIN_MOVE_DP * density) notePinned(prev.anchors, s.anchors)
+            if (dy == null) {
+                // The text on screen cannot tell us: typically no text is on both reads.
+                exact = false
+                val looksSame = Shift.same(prev.anchors, s.anchors)
+                dy = when {
+                    eventDy != 0 -> eventDy.toFloat()
+                    looksSame && !scrollSeen -> 0f // nothing suggests the page moved at all
+                    nominal != null -> nominal
+                    else -> null
+                }
+            }
+            if (BuildConfig.DEBUG && dy != 0f) {
+                Log.d(TAG, "moved dy=$dy exact=$exact settled=$settled events=$eventDy nominal=$nominal anchors=${prev.anchors.size}->${s.anchors.size}")
+            }
+            if (dy == null) reset = true else offset += dy
+        } else if (BuildConfig.DEBUG) {
+            Log.d(TAG, "start over: window ${prev?.windowId}->${s.windowId} viewport ${prev?.viewport}->${s.viewport}")
+        }
+        eventDy = 0
+        scrollSeen = false
+        if (reset) startOver()
+        if (container != result.container) lastScrollY = -1
+        snap = s
+        container = result.container
+
+        if (!settled) {
+            drifted = true
+            visible = emptyList()
+            loose = emptyList()
+            list.nothingOnScreen()
+            return
+        }
+
+        // After estimating or drifting, occurrences that are seen again say where the page really is.
+        if (!reset && (!exact || drifted)) offset += list.realign(s.hits, offset, REALIGN_DP * density)
+        drifted = false
+
+        val vp = s.viewport
+        if (vp == null) {
+            spans.clear()
+            topAt = 0f
+            bottomAt = 0f
+        } else {
+            val t = offset + vp.top
+            val b = offset + vp.bottom
+            spans.add(t, b)
+            // Being past where the page was thought to end means it has grown since.
+            // (What the page says about being able to scroll is not used for this: some
+            // pages, web pages among them, go on saying yes at the very end.)
+            if (topAt?.let { t < it - EDGE } == true) topAt = null
+            if (bottomAt?.let { b > it + EDGE } == true) bottomAt = null
+            if (s.canBackward == false) topAt = t
+            if (s.canForward == false) bottomAt = b
+        }
+
+        val hits = if (vp == null || pinned.isEmpty()) s.hits
+        else s.hits.map { if (it.zone == Zone.SCROLL && it.anchor in pinned) it.pinned(vp) else it }
+        val was = cur
+        val known = list.items.size
+        visible = list.merge(hits, offset)
+        loose = hits.filter { it.partial }
+        trace {
+            "read offset=$offset hits=" + hits.joinToString { h ->
+                "${h.text}@${h.boxes[0].top.toInt()}" + (if (h.partial) "p" else "") + (if (h.coarse) "c" else "") + (if (h.zone != Zone.SCROLL) "z${h.zone}" else "")
+            } + " list ${known}->${list.items.size} pending=${s.pendingDetail}"
+        }
+        // Only when the page position is certain: a wrong position would make everything
+        // known look missing.
+        if (exact && s.hits.size < PRUNE_LIMIT && list.prune(vp?.let { offset + it.top }, vp?.let { offset + it.bottom })) {
+            trace { "pruned -> ${list.items.size} left: ${list.items.joinToString { "#${it.id}@${it.top.toInt()}" }}" }
+            if (cur != null && cur !in list.items) cur = null
+        }
+        if (cur == null) cur = if (was != null) successorOf(was) else visible.firstOrNull()
+    }
+
+    /** The current occurrence is gone (the app changed its content): carry on from the nearest one. */
+    private fun successorOf(was: Match): Match? =
+        visible.filter { it.key == was.key }.minByOrNull { abs(it.top - was.top) }
+            ?: visible.filter { it.zone == was.zone }.minByOrNull { abs(it.top - was.top) }
+            ?: visible.firstOrNull()
+
+    /** The page moved: whatever text did not move with it is pinned in place. */
+    private fun notePinned(before: List<Anchor>, now: List<Anchor>) {
+        val still = HashSet<Long>()
+        val moved = HashSet<Long>()
+        Shift.sort(before, now, still, moved)
+        pinned.removeAll(moved)
+        still.removeAll(pinned)
+        // Without anything seen moving, "stayed put" proves nothing.
+        if (still.isEmpty() || moved.isEmpty()) return
+        pinned.addAll(still)
+        trace { "pinned +${still.size} (moved ${moved.size}) -> ${pinned.size}: " + now.filter { it.key in still }.joinToString { "${it.top}..${it.bottom}" } }
+        list.dropScrolling(still)
+        if (cur != null && cur !in list.items) cur = null
+    }
+
+    private fun startOver() {
+        pinned.clear()
+        list.clear()
+        spans.clear()
+        cur = null
+        offset = 0f
+        drifted = false
+        topAt = null
+        bottomAt = null
+        epoch++
+    }
+
+    private fun publish(showMarks: Boolean = true) {
+        val active = query.isNotBlank()
+        val items = list.items
+        val more = hasMore()
+        var shown = notice
+        if (active && ready && activity == Activity.NONE && shown == Notice.NONE) {
+            shown = when {
+                unreadable -> Notice.UNREADABLE
+                items.isNotEmpty() -> Notice.NONE
+                more -> Notice.NOT_ON_SCREEN
+                else -> Notice.NOT_FOUND
+            }
+        }
+        val state = UiState(
+            query = query,
+            ready = ready,
+            index = cur?.let { items.indexOf(it) + 1 } ?: 0,
+            count = items.size,
+            more = more,
+            activity = activity,
+            direction = direction,
+            pages = pages,
+            notice = shown,
+        )
+        val marks = ArrayList<Mark>()
+        if (active && showMarks) {
+            for (m in visible) for (b in m.screen) marks.add(Mark(b, m === cur, m.coarse))
+            for (h in loose) for (b in h.boxes) marks.add(Mark(b, false, h.coarse))
+        }
+        host.render(state, marks)
+    }
+
+    private fun trace(message: () -> String) {
+        if (BuildConfig.DEBUG) Log.d(TAG, message())
+    }
+
+    // ------------------------------------------------------------ what is read
+
+    /** The whole page has been read, top to bottom, with no gaps. */
+    private fun complete(): Boolean {
+        val s = snap ?: return false
+        if (s.viewport == null) return true // nothing scrolls: the screen is the page
+        val top = topAt ?: return false
+        val bottom = bottomAt ?: return false
+        val only = spans.single() ?: return false
+        return only.from <= top + EDGE && only.to >= bottom - EDGE
+    }
+
+    /** The read stretch that what is on screen belongs to. */
+    private fun hereSpan(): Spans.Span? {
+        val vp = snap?.viewport ?: return null
+        return spans.at(offset + vp.centerY)
+    }
+
+    private fun reachesBottom(span: Spans.Span): Boolean = bottomAt?.let { span.to >= it - EDGE } == true
+
+    private fun reachesTop(span: Spans.Span): Boolean = topAt?.let { span.from <= it + EDGE } == true
+
+    // -------------------------------------------------------------- navigation
+
+    private suspend fun go(dir: Int) {
+        if (query.isBlank()) return
+        awaitQuiet()
+        ensureRead()
+        val from = origin()
+        val target = targetFrom(from, dir)
+        if (target != null) {
+            notice = Notice.NONE
+            cur = target
+            publish()
+            travelTo(target)
+            return
+        }
+        val frontier = frontierFrom(from, dir)
+        trace { "go dir=$dir from=${from?.id} no target, frontier=$frontier offset=$offset top=$topAt bottom=$bottomAt spans=${spans.size}" }
+        if (frontier != null) seek(dir, from, frontier) else arriveAtEdge(dir)
+    }
+
+    /**
+     * The occurrence that "next" and "previous" continue from, or null to continue from what
+     * is on screen. The current occurrence counts unless the user has since moved to a part
+     * of the page that is not connected to it by anything read: then carrying on from where
+     * they are now is what they mean.
+     */
+    private fun origin(): Match? {
+        val c = cur ?: return null
+        if (c.zone != Zone.SCROLL || list.isOnScreen(c)) return c
+        val here = hereSpan() ?: return c
+        return if (spans.near(c.top) === here) c else null
+    }
+
+    /**
+     * The occurrence after (or before) [from] that can be reached without crossing an unread
+     * part of the page, or null when the page has to be read further first.
+     *
+     * Reading order is: text pinned above the page, the page from top to bottom, text pinned
+     * below it.
+     */
+    private fun targetFrom(from: Match?, dir: Int): Match? {
+        val items = list.items
+        val vp = snap?.viewport
+        if (vp == null) {
+            // Nothing scrolls, so everything is on screen: plain list order.
+            return if (from == null) (if (dir > 0) items.firstOrNull() else items.lastOrNull())
+            else items.getOrNull(items.indexOf(from) + dir)
+        }
+        if (from != null) {
+            val t = items.getOrNull(items.indexOf(from) + dir)
+            if (from.zone == Zone.SCROLL) {
+                val span = spans.near(from.top) ?: return null
+                return when {
+                    t == null -> null
+                    t.zone == Zone.SCROLL -> t.takeIf { if (dir > 0) it.top <= span.to + EDGE else it.bottom >= span.from - EDGE }
+                    // Pinned text comes after the whole page (or before it), not after this stretch.
+                    dir > 0 -> t.takeIf { reachesBottom(span) }
+                    else -> t.takeIf { reachesTop(span) }
+                }
+            }
+            if (t != null && t.zone == from.zone) return t
+            // Past the last pinned occurrence on this side: there is nothing further out...
+            if ((from.zone == Zone.ABOVE && dir < 0) || (from.zone == Zone.BELOW && dir > 0)) return null
+            // ...and going inward, the page continues with what is on screen.
+        }
+        val here = hereSpan() ?: return null
+        return if (dir > 0) {
+            val top = offset + vp.top
+            items.firstOrNull { it.zone == Zone.SCROLL && it.top >= top - EDGE && it.top <= here.to + EDGE }
+                ?: items.firstOrNull { it.zone == Zone.BELOW }?.takeIf { reachesBottom(here) }
+        } else {
+            val bottom = offset + vp.bottom
+            items.lastOrNull { it.zone == Zone.SCROLL && it.bottom <= bottom + EDGE && it.bottom >= here.from - EDGE }
+                ?: items.lastOrNull { it.zone == Zone.ABOVE }?.takeIf { reachesTop(here) }
+        }
+    }
+
+    /**
+     * Where reading has to pick up to find something beyond [from]: the end of the stretch
+     * read so far. Null when that stretch already runs to the end of the page.
+     */
+    private fun frontierFrom(from: Match?, dir: Int): Float? {
+        if (from != null && ((from.zone == Zone.ABOVE && dir < 0) || (from.zone == Zone.BELOW && dir > 0))) return null
+        val span = (if (from != null && from.zone == Zone.SCROLL) spans.near(from.top) else hereSpan()) ?: return null
+        return if (dir > 0) span.to.takeUnless { reachesBottom(span) } else span.from.takeUnless { reachesTop(span) }
+    }
+
+    /** Nothing further in this direction. Say so; a second press wraps around. */
+    private suspend fun arriveAtEdge(dir: Int) {
+        val items = list.items
+        val edge = if (dir > 0) Notice.AT_BOTTOM else Notice.AT_TOP
+        if (items.isEmpty()) {
+            notice = Notice.NONE
+            publish()
+            return
+        }
+        if (notice != edge) {
+            notice = edge
+            publish()
+            return
+        }
+        notice = Notice.NONE
+        val wrap = if (dir > 0) items.first() else items.last()
+        cur = wrap
+        publish()
+        travelTo(wrap)
+    }
+
+    /** Reads on from [frontier], a screenful at a time, until an occurrence beyond [from] turns up. */
+    private suspend fun seek(dir: Int, from: Match?, frontier: Float) {
+        val startEpoch = epoch
+        activity = Activity.SEEKING
+        direction = dir
+        pages = 0
+        notice = Notice.NONE
+        publish()
+
+        var found: Match? = null
+        var last = if (approach(dir, frontier)) Step.MOVED else Step.FAILED
+        trace { "seek approach -> $last" }
+        while (last == Step.MOVED && epoch == startEpoch) {
+            last = step(dir, Float.MAX_VALUE)
+            trace { "seek step -> $last epoch=${epoch == startEpoch} canForward=${snap?.canForward} canBackward=${snap?.canBackward}" }
+            if (epoch != startEpoch || last == Step.CANCELLED || last == Step.FAILED) break
+            // If the occurrence we set out from was re-read as a new one, [cur] has followed it.
+            val base = if (from == null || from in list.items) from else cur
+            found = targetFrom(base, dir)?.takeIf { it !== base }
+            if (found != null || last == Step.BLOCKED) break
+            pages++
+            if (pages >= MAX_SEEK_PAGES) {
+                notice = Notice.GAVE_UP
+                break
+            }
+            publish()
+        }
+        activity = Activity.NONE
+        when {
+            found != null -> {
+                cur = found
+                publish()
+                travelTo(found)
+            }
+            last == Step.BLOCKED && epoch == startEpoch -> arriveAtEdge(dir)
+            else -> publish()
+        }
+    }
+
+    /**
+     * Scrolls until [frontier], the end of a read stretch, is on screen, so that reading can
+     * carry on from there with some overlap. Usually it already is. False when interrupted.
+     */
+    private suspend fun approach(dir: Int, frontier: Float): Boolean {
+        val startEpoch = epoch
+        var steps = 0
+        while (steps++ < MAX_TRAVEL_STEPS) {
+            val vp = snap?.viewport ?: return false
+            val edge = if (dir > 0) offset + vp.bottom else offset + vp.top
+            val delta = frontier - edge
+            if (abs(delta) <= vp.height * (1f - STEP_FRACTION)) return true
+            val r = step(if (delta > 0) 1 else -1, abs(delta))
+            if (epoch != startEpoch) return false
+            if (r == Step.BLOCKED) return true
+            if (r != Step.MOVED) return false
+        }
+        return true
+    }
+
+    /** Scrolls until [m] sits clear of the find bar, in the upper part of the screen. */
+    private suspend fun travelTo(m: Match) {
+        if (dockTop) {
+            dockTop = false
+            host.dockBar(false)
+        }
+        val startEpoch = epoch
+        var steps = 0
+        var blocked = false
+        var allowed = MAX_TRAVEL_STEPS
+        while (m.zone == Zone.SCROLL && steps < allowed) {
+            val vp = snap?.viewport ?: break
+            val (safeTop, safeBottom) = clearBand(vp, SAFE_PAD_DP * density)
+            val top = m.top - offset
+            val bottom = m.bottom - offset
+            if (list.isOnScreen(m) && top >= safeTop && bottom <= safeBottom) break
+            val want = top - (safeTop + (safeBottom - safeTop) * AIM)
+            if (abs(want) < MIN_MOVE_DP * density) break
+            // Enough steps to cover the distance twice over, and no more: something that
+            // will not come into place (it moves with the screen, say) must not be chased.
+            if (steps == 0) allowed = min(MAX_TRAVEL_STEPS, (abs(want) / (vp.height * STEP_FRACTION) * 2).toInt() + 3)
+            val dir = if (want > 0) 1 else -1
+            if (steps == 1 && abs(want) > vp.height) {
+                activity = Activity.TRAVELLING
+                direction = dir
+            }
+            val r = step(dir, abs(want))
+            if (epoch != startEpoch) return
+            if (r != Step.MOVED) {
+                blocked = r == Step.BLOCKED
+                break
+            }
+            steps++
+            if (activity == Activity.TRAVELLING) {
+                pages = steps
+                publish()
+            }
+        }
+        activity = Activity.NONE
+
+        // At the very end of a page the last lines cannot be scrolled out from under the
+        // bar, so the bar moves out of the way instead.
+        val under = host.obstruction(false)
+        if (under != null && list.isOnScreen(m) && m.screen.any { it.intersects(under) } && (blocked || m.zone != Zone.SCROLL)) {
+            dockTop = true
+            host.dockBar(true)
+        }
+        publish()
+    }
+
+    /**
+     * The vertical band of the scrolling area that nothing of ours or of the page's own
+     * pinned furniture covers.
+     */
+    private fun clearBand(vp: Box, pad: Float): Pair<Float, Float> {
+        var top = vp.top + pad
+        var bottom = vp.bottom - pad
+        val bar = host.obstruction(dockTop)
+        if (bar != null) {
+            if (bar.centerY > vp.centerY) bottom = min(bottom, bar.top - pad) else top = max(top, bar.bottom + pad)
+        }
+        if (pinned.isNotEmpty()) {
+            // A bar pinned inside the page (a web page's fixed header) hides what is under it.
+            for (a in snap?.anchors.orEmpty()) {
+                if (a.key !in pinned) continue
+                if (a.bottom < vp.top + vp.height * PINNED_EDGE_SHARE) top = max(top, a.bottom + pad)
+                else if (a.top > vp.bottom - vp.height * PINNED_EDGE_SHARE) bottom = min(bottom, a.top - pad)
+            }
+        }
+        return top to bottom
+    }
+
+    /**
+     * Scrolls the page once by about [want] pixels (at most most of a screenful) and reads
+     * the result.
+     */
+    private suspend fun step(dir: Int, want: Float): Step {
+        val s = snap ?: return Step.FAILED
+        val vp = s.viewport ?: return Step.BLOCKED
+        val says = if (dir > 0) s.canForward else s.canBackward
+        if (says == false) {
+            markEnd(dir, vp)
+            return Step.BLOCKED
+        }
+
+        val startEpoch = epoch
+
+        // How much movement counts as the page really scrolling. At its end a page still
+        // gives a few pixels and springs back, which must not be taken for progress.
+        val goal = min(want, vp.height * STEP_FRACTION)
+        val enough = max(STILL, goal * PROGRESS_SHARE)
+        var progressed = false
+        var touched = false
+
+        // A drag that gets nowhere usually means the end of the page, but it can also mean
+        // the touch went somewhere else (a window of ours that was just closing, say).
+        // One more try tells the two apart.
+        for (attempt in 0..1) {
+            val at = offset
+            val outcome = dragOnce(dir, want)
+            if (outcome == Scroller.Outcome.FAILED) break
+            if (epoch != startEpoch) {
+                publish()
+                return Step.FAILED
+            }
+            if (outcome == Scroller.Outcome.CANCELLED) {
+                publish()
+                return Step.CANCELLED
+            }
+            val moved = abs(offset - at)
+            if (moved >= STILL) touched = true
+            if (moved >= enough) {
+                progressed = true
+                break
+            }
+            if (attempt == 0) delay(RETRY_DELAY)
+        }
+
+        if (!progressed && !touched && says == true) {
+            // The page says it can scroll but dragging does nothing at all: something else
+            // is taking the touch. Ask the page to scroll itself instead.
+            val at = offset
+            withContext(NonCancellable) {
+                moving.withLock {
+                    val node = container
+                    val action = if (dir > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    val done = node != null && withContext(readerDispatcher) { runCatching { node.performAction(action) }.getOrDefault(false) }
+                    if (done) {
+                        host.hideMarks()
+                        settle()
+                        integrate(read(fresh = true), dir * vp.height * ACTION_FRACTION)
+                    }
+                }
+            }
+            coroutineContext.ensureActive()
+            if (epoch != startEpoch) {
+                publish()
+                return Step.FAILED
+            }
+            if (abs(offset - at) >= enough) progressed = true
+        }
+
+        if (!progressed) {
+            snap?.viewport?.let { markEnd(dir, it) }
+            publish()
+            return Step.BLOCKED
+        }
+        publish()
+        return Step.MOVED
+    }
+
+    /** One drag and one read of where the page ended up. FAILED when no drag could be made. */
+    private suspend fun dragOnce(dir: Int, want: Float): Scroller.Outcome {
+        val outcome = withContext(NonCancellable) {
+            moving.withLock {
+                val vp = snap?.viewport ?: return@withLock Scroller.Outcome.FAILED
+                // Keep the finger inside the page and away from the screen edges, where the
+                // system listens for its own gestures.
+                val screenHeight = service.resources.displayMetrics.heightPixels.toFloat()
+                val (bandTop, bandBottom) = clearBand(vp, DRAG_PAD_DP * density)
+                val top = max(bandTop, SCREEN_EDGE_DP * density)
+                val bottom = min(bandBottom, screenHeight - SCREEN_EDGE_DP * density)
+                val room = bottom - top - scroller.slop
+                if (room < MIN_ROOM_DP * density) return@withLock Scroller.Outcome.FAILED
+
+                val distance = min(min(want, room), vp.height * STEP_FRACTION)
+                val fromY = if (dir > 0) bottom else top
+                val toY = fromY - dir * (distance + scroller.slop)
+                host.hideMarks()
+                eventDy = 0
+                scrollSeen = false
+                gestureUntil = SystemClock.uptimeMillis() + Scroller.TOTAL_MS + GESTURE_GRACE
+                touchesThisDrag = 0
+                val result = scroller.drag(vp.centerX, fromY, toY)
+                if (result != Scroller.Outcome.FAILED) {
+                    settle()
+                    integrate(read(fresh = true), if (result == Scroller.Outcome.COMPLETED) dir * distance else null)
+                    awaitDetail()
+                }
+                result
+            }
+        }
+        coroutineContext.ensureActive()
+        return outcome
+    }
+
+    /**
+     * Web content delivers character positions a moment after the text. Until they arrive a
+     * hit may be missing or imprecise, so give it a moment before deciding what was found.
+     */
+    private suspend fun awaitDetail() {
+        var tries = 0
+        while (snap?.pendingDetail == true && tries < MAX_DETAIL_RETRIES) {
+            tries++
+            delay(DETAIL_PAUSE)
+            integrate(read(fresh = false), null)
+        }
+    }
+
+    /** The page would not go further this way: this is where it ends. */
+    private fun markEnd(dir: Int, vp: Box) {
+        if (dir > 0) bottomAt = offset + vp.bottom else topAt = offset + vp.top
+    }
+
+    /** Waits for the page to come to rest after a scroll. */
+    private suspend fun settle() {
+        delay(SETTLE_MIN)
+        val deadline = SystemClock.uptimeMillis() + SETTLE_MAX
+        while (SystemClock.uptimeMillis() < deadline && SystemClock.uptimeMillis() - lastScrollAt < SETTLE_QUIET) delay(30)
+    }
+
+    /** If a scroll from an interrupted operation is still under way, let it finish and be read first. */
+    private suspend fun awaitQuiet() {
+        moving.withLock { }
+    }
+
+    // --------------------------------------------------------------- operations
+
+    private fun launchOp(block: suspend () -> Unit) {
+        op?.cancel()
+        refreshJob?.cancel()
+        busy = true
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "find operation failed", e)
+            } finally {
+                if (op === job) {
+                    op = null
+                    busy = false
+                    activity = Activity.NONE
+                    publish()
+                    scheduleRefresh(AFTER_OP_DELAY)
+                }
+            }
+        }
+        op = job
+        job.start()
+    }
+
+    private fun cancelOp() {
+        op?.cancel()
+        op = null
+        busy = false
+        activity = Activity.NONE
+    }
+
+    companion object {
+        private const val TAG = "FindInPage"
+
+        private const val TYPING_DELAY = 120L
+        private const val KEYBOARD_DELAY = 280L
+        private const val SCROLL_DELAY = 60L
+        private const val CONTENT_DELAY = 140L
+        private const val AFTER_OP_DELAY = 220L
+        private const val OVERLAY_DELAY = 150L
+        private const val RETRY_DELAY = 150L
+        private const val MOVING_WINDOW = 130L
+        private const val MOVING_PAUSE = 70L
+        private const val DETAIL_PAUSE = 180L
+        private const val IDLE_PAUSE = 350L
+        private const val MAX_DETAIL_RETRIES = 3
+
+        private const val SETTLE_MIN = 100L
+        private const val SETTLE_QUIET = 90L
+        private const val SETTLE_MAX = 700L
+        private const val GESTURE_GRACE = 80L
+
+        /** Share of the scrolling area's height covered per auto-scroll step; the rest overlaps. */
+        private const val STEP_FRACTION = 0.72f
+        private const val ACTION_FRACTION = 0.9f
+
+        /** A drag has to move the page by at least this share of what was asked to count as scrolling. */
+        private const val PROGRESS_SHARE = 0.2f
+
+        /** Where in the clear band the current occurrence is placed, from its top. */
+        private const val AIM = 0.36f
+
+        /** Pinned text within this share of the viewport's height from an edge is treated as a bar there. */
+        private const val PINNED_EDGE_SHARE = 0.3f
+
+        private const val SAFE_PAD_DP = 28f
+        private const val DRAG_PAD_DP = 16f
+        private const val SCREEN_EDGE_DP = 64f
+        private const val MIN_ROOM_DP = 72f
+        private const val MIN_MOVE_DP = 6f
+        private const val REALIGN_DP = 20f
+        private const val PINNED_MIN_MOVE_DP = 24f
+
+        private const val EDGE = 4f
+        private const val STILL = 3f
+        private const val PRUNE_LIMIT = 400
+
+        private const val MAX_SEEK_PAGES = 60
+        private const val MAX_SWEEP_PAGES = 200
+        private const val MAX_TRAVEL_STEPS = 250
+    }
+}

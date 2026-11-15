@@ -1,0 +1,358 @@
+package dev.findinpage.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.PixelFormat
+import android.os.Build
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import dev.findinpage.R
+import dev.findinpage.core.Box
+import dev.findinpage.core.FindEngine
+
+/**
+ * The floating find bar: text field, counter, previous / next / close, and above it either
+ * the recent searches or a one-line notice.
+ *
+ * It is its own window on top of the app. The window only takes keyboard focus while the
+ * user is typing; otherwise keys and the back gesture keep going to the app underneath.
+ */
+@SuppressLint("ClickableViewAccessibility", "InflateParams")
+class FindBar(service: Context, private val wm: WindowManager, private val listener: Listener) {
+
+    interface Listener {
+        fun onQuery(text: String)
+        fun onSubmit()
+        fun onNext(wasTyping: Boolean)
+        fun onPrev(wasTyping: Boolean)
+        fun onStop()
+        fun onClose()
+        fun onCounter()
+        fun onOutsideTouch()
+    }
+
+    private val ctx = ContextThemeWrapper(service, R.style.Theme_Find_Overlay)
+    private val root = LayoutInflater.from(ctx).inflate(R.layout.find_bar, null) as BarRoot
+    private val recents: View = root.findViewById(R.id.recents)
+    private val chips: LinearLayout = root.findViewById(R.id.recent_chips)
+    private val banner: TextView = root.findViewById(R.id.banner)
+    private val bar: View = root.findViewById(R.id.bar)
+    private val icon: View = root.findViewById(R.id.icon)
+    private val spinner: View = root.findViewById(R.id.spinner)
+    private val input: EditText = root.findViewById(R.id.input)
+    private val idleGroup: View = root.findViewById(R.id.idle_group)
+    private val counter: TextView = root.findViewById(R.id.counter)
+    private val prev: View = root.findViewById(R.id.prev)
+    private val next: View = root.findViewById(R.id.next)
+    private val close: View = root.findViewById(R.id.close)
+    private val scanGroup: View = root.findViewById(R.id.scan_group)
+    private val scanText: TextView = root.findViewById(R.id.scan_text)
+    private val stop: View = root.findViewById(R.id.stop)
+
+    private val imm = ctx.getSystemService(InputMethodManager::class.java)
+    private val density = ctx.resources.displayMetrics.density
+
+    private val lp = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        PixelFormat.TRANSLUCENT,
+    )
+
+    private var shown = false
+    private var dockTop = false
+    private var recentItems: List<String> = emptyList()
+    private var state: FindEngine.UiState? = null
+
+    /** Where the bar rests on screen when docked at the bottom / top and the keyboard is closed. */
+    private var restBottom: Box? = null
+    private var restTop: Box? = null
+
+    /** True while the text field has the keyboard. */
+    var typing = false
+        private set
+
+    val text: String get() = input.text.toString()
+
+    init {
+        lp.gravity = Gravity.BOTTOM
+        lp.title = "FindInPage"
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        applyInsets()
+
+        root.onBack = {
+            if (typing) {
+                setTyping(false)
+                true
+            } else false
+        }
+        root.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) listener.onOutsideTouch()
+            false
+        }
+        root.viewTreeObserver.addOnGlobalLayoutListener { rememberRest() }
+
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                listener.onQuery(s?.toString() ?: "")
+                updatePanels()
+            }
+        })
+        input.setOnEditorActionListener { _, actionId, event ->
+            val enter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) {
+                submit()
+                true
+            } else false
+        }
+        input.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN && !typing) setTyping(true)
+            false
+        }
+
+        counter.setOnClickListener { listener.onCounter() }
+        prev.setOnClickListener {
+            val was = typing
+            setTyping(false)
+            listener.onPrev(was)
+        }
+        next.setOnClickListener {
+            val was = typing
+            setTyping(false)
+            listener.onNext(was)
+        }
+        close.setOnClickListener { listener.onClose() }
+        stop.setOnClickListener { listener.onStop() }
+    }
+
+    fun show() {
+        if (shown) return
+        arrange()
+        shown = wm.addSafely(root, lp)
+        if (shown) setTyping(true)
+    }
+
+    fun hide() {
+        if (!shown) return
+        if (typing) imm.hideSoftInputFromWindow(root.windowToken, 0)
+        typing = false
+        wm.removeSafely(root)
+        shown = false
+    }
+
+    fun setRecents(items: List<String>) {
+        recentItems = items
+        chips.removeAllViews()
+        val height = (44 * density).toInt()
+        val pad = (16 * density).toInt()
+        val gap = (8 * density).toInt()
+        for (item in items) {
+            val chip = TextView(ctx)
+            chip.text = item
+            chip.textSize = 14f
+            chip.setTextColor(ctx.getColor(R.color.on_ink))
+            chip.setBackgroundResource(R.drawable.bg_chip)
+            chip.gravity = Gravity.CENTER
+            chip.maxLines = 1
+            chip.setPadding(pad, 0, pad, 0)
+            chip.setOnClickListener {
+                setText(item)
+                submit()
+            }
+            chips.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, height).apply { marginEnd = gap })
+        }
+        updatePanels()
+    }
+
+    fun setText(value: String) {
+        input.setText(value)
+        input.setSelection(input.text.length)
+    }
+
+    /** Runs the search for what is typed: closes the keyboard and jumps to the first occurrence. */
+    fun submit() {
+        if (input.text.isBlank()) return
+        setTyping(false)
+        listener.onSubmit()
+    }
+
+    fun setTyping(on: Boolean) {
+        if (!shown || typing == on) return
+        typing = on
+        if (!on) {
+            imm.hideSoftInputFromWindow(root.windowToken, 0)
+            input.clearFocus()
+        }
+        lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        applyInsets()
+        wm.updateSafely(root, lp)
+        if (on) {
+            input.requestFocus()
+            input.setSelection(input.text.length)
+            // The window needs a moment to gain focus before the keyboard can be asked for.
+            for (delay in longArrayOf(60, 220, 500)) {
+                root.postDelayed({ if (typing && shown) imm.showSoftInput(input, 0) }, delay)
+            }
+        }
+        updatePanels()
+    }
+
+    /** The screen was rotated: the system bars are on different edges now. */
+    fun onScreenChanged() {
+        if (!shown) return
+        restBottom = null
+        restTop = null
+        applyInsets()
+        wm.updateSafely(root, lp)
+    }
+
+    /** Moves the bar to the top or bottom edge. Used to uncover text at the very end of a page. */
+    fun dock(top: Boolean) {
+        if (dockTop == top) return
+        dockTop = top
+        arrange()
+        lp.gravity = if (top) Gravity.TOP else Gravity.BOTTOM
+        applyInsets()
+        if (shown) wm.updateSafely(root, lp)
+    }
+
+    /** Screen area the bar covers when resting at the given edge. */
+    fun obstruction(top: Boolean): Box? {
+        if (!shown) return null
+        (if (top) restTop else restBottom)?.let { return it }
+        // Not laid out there yet (the bar opened above the keyboard): estimate from its size.
+        val height = if (root.height > 0) root.height.toFloat() else 92 * density
+        val width = ctx.resources.displayMetrics.widthPixels.toFloat()
+        val (areaTop, areaBottom) = usableArea()
+        return if (top) Box(0f, areaTop, width, areaTop + height) else Box(0f, areaBottom - height, width, areaBottom)
+    }
+
+    fun render(s: FindEngine.UiState) {
+        state = s
+        val active = s.query.isNotBlank()
+        val scanning = s.activity != FindEngine.Activity.NONE
+
+        idleGroup.visibility = if (scanning) View.GONE else View.VISIBLE
+        scanGroup.visibility = if (scanning) View.VISIBLE else View.GONE
+        icon.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
+        spinner.visibility = if (scanning) View.VISIBLE else View.GONE
+
+        counter.visibility = if (active && s.ready) View.VISIBLE else View.GONE
+        counter.text = when {
+            s.count == 0 -> if (s.more) "0+" else "0/0"
+            else -> (if (s.index > 0) s.index.toString() else "–") + "/" + s.count + (if (s.more) "+" else "")
+        }
+        prev.alpha = if (active) 1f else 0.4f
+        next.alpha = if (active) 1f else 0.4f
+
+        if (scanning) {
+            scanText.text = when (s.activity) {
+                FindEngine.Activity.SWEEPING -> ctx.getString(R.string.scan_sweep, s.pages)
+                FindEngine.Activity.TRAVELLING -> ctx.getString(R.string.scan_travel, s.pages)
+                else -> ctx.getString(if (s.direction > 0) R.string.scan_seek_down else R.string.scan_seek_up, s.pages)
+            }
+        }
+        updatePanels()
+    }
+
+    private fun updatePanels() {
+        val s = state
+        val empty = input.text.isBlank()
+        recents.visibility = if (typing && empty && recentItems.isNotEmpty()) View.VISIBLE else View.GONE
+
+        var notice: String? = null
+        if (s != null && !empty) {
+            val total = ctx.getString(if (s.more) R.string.total_so_far else R.string.total_exact, s.count)
+            notice = when {
+                s.activity == FindEngine.Activity.SEEKING || s.activity == FindEngine.Activity.SWEEPING ->
+                    ctx.getString(R.string.banner_scanning)
+                s.activity != FindEngine.Activity.NONE -> null
+                else -> when (s.notice) {
+                    FindEngine.Notice.NONE -> null
+                    FindEngine.Notice.NOT_ON_SCREEN -> ctx.getString(R.string.banner_not_on_screen, s.query)
+                    FindEngine.Notice.NOT_FOUND -> ctx.getString(R.string.banner_not_found, s.query)
+                    FindEngine.Notice.AT_BOTTOM -> ctx.getString(R.string.banner_bottom, total)
+                    FindEngine.Notice.AT_TOP -> ctx.getString(R.string.banner_top, total)
+                    FindEngine.Notice.GAVE_UP -> ctx.getString(R.string.banner_gave_up, s.pages)
+                    FindEngine.Notice.UNREADABLE -> ctx.getString(R.string.banner_unreadable)
+                }
+            }
+        }
+        if (notice != null) banner.text = notice
+        banner.visibility = if (notice != null) View.VISIBLE else View.GONE
+    }
+
+    /** Stacks the panels so the bar itself is always the part nearest the screen edge. */
+    private fun arrange() {
+        root.removeAllViews()
+        val gap = (8 * density).toInt()
+        val order = if (dockTop) listOf(bar, banner, recents) else listOf(recents, banner, bar)
+        for (v in order) {
+            val height = if (v === bar) (56 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
+            val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
+            if (v !== bar) {
+                if (dockTop) params.topMargin = gap else params.bottomMargin = gap
+            }
+            root.addView(v, params)
+        }
+    }
+
+    /**
+     * Keeps the bar clear of the system bars, and while typing lets the window make room
+     * for the keyboard so the bar rides on top of it.
+     */
+    private fun applyInsets() {
+        val bars = SystemBars.edges(ctx, wm)
+        val pad = (12 * density).toInt()
+        root.setPadding(pad + bars.left, pad, pad + bars.right, pad)
+        if (Build.VERSION.SDK_INT >= 30) {
+            lp.fitInsetsTypes = WindowInsets.Type.systemBars() or (if (typing) WindowInsets.Type.ime() else 0)
+        }
+        // With bottom gravity, y is the distance from the bottom edge. The keyboard's own
+        // inset already includes the navigation bar, so no extra room is needed while typing.
+        lp.y = when {
+            dockTop -> bars.top
+            typing -> 0
+            else -> bars.bottom
+        }
+    }
+
+    private fun rememberRest() {
+        if (!shown || typing || root.height == 0) return
+        val at = IntArray(2)
+        root.getLocationOnScreen(at)
+        val box = Box(
+            (at[0] + root.paddingLeft).toFloat(),
+            (at[1] + root.paddingTop).toFloat(),
+            (at[0] + root.width - root.paddingRight).toFloat(),
+            (at[1] + root.height - root.paddingBottom).toFloat(),
+        )
+        if (dockTop) restTop = box else restBottom = box
+    }
+
+    /** Top and bottom of the screen area not taken by the status and navigation bars. */
+    private fun usableArea(): Pair<Float, Float> {
+        val bars = SystemBars.edges(ctx, wm)
+        return bars.top.toFloat() to (bars.screen - bars.bottom).toFloat()
+    }
+}

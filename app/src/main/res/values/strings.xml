@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">页内查找</string>
+    <string name="service_label">页内查找</string>
+    <string name="service_summary">在任何应用里查找屏幕上的文字</string>
+    <string name="service_description">开启后，可以在任何应用里像浏览器“在页面中查找”那样查找文字：高亮屏幕上的命中，本屏没有时自动向下翻屏。\n\n为此需要读取屏幕上的文字，并代你滑动屏幕。读到的内容只在本机用于查找，不保存，不上传。</string>
+    <string name="tile_label">页内查找</string>
+
+    <string name="find_hint">在此页面查找</string>
+    <string name="recent_title">最近查找</string>
+    <string name="stop">停止</string>
+    <string name="cd_prev">上一处</string>
+    <string name="cd_next">下一处</string>
+    <string name="cd_close">关闭查找</string>
+    <string name="cd_handle">打开页内查找</string>
+    <string name="cd_sheet_close">关闭结果列表</string>
+
+    <string name="scan_seek_down">向下查找 · 已翻 %1$d 屏</string>
+    <string name="scan_seek_up">向上查找 · 已翻 %1$d 屏</string>
+    <string name="scan_sweep">扫描全页 · 已翻 %1$d 屏</string>
+    <string name="scan_travel">正在跳转 · 已翻 %1$d 屏</string>
+    <string name="banner_scanning">正在自动翻屏，触摸屏幕任意处可停止</string>
+    <string name="banner_not_on_screen">这一屏没有“%1$s”。按 ↓ 自动向下翻屏查找</string>
+    <string name="banner_not_found">整页都没有“%1$s”</string>
+    <string name="banner_bottom">已到底部，%1$s。再按 ↓ 回到第 1 处</string>
+    <string name="banner_top">已到顶部，%1$s。再按 ↑ 跳到最后一处</string>
+    <string name="banner_gave_up">已翻 %1$d 屏还没找到。再按一次继续</string>
+    <string name="banner_unreadable">这个界面读不到文字</string>
+    <string name="total_so_far">已读到 %1$d 处</string>
+    <string name="total_exact">整页共 %1$d 处</string>
+
+    <string name="sheet_title">“%1$s” · %2$s 处</string>
+    <string name="sheet_sweep">扫描全页</string>
+    <string name="sheet_hint_more">只列出已读到的部分。“扫描全页”会自动翻到底，再补上前面没读的。</string>
+    <string name="sheet_hint_all">已读完整页，点任意一条跳转过去。</string>
+    <string name="sheet_hint_none">已读到的范围里还没有结果。</string>
+    <string name="row_screen">第 %1$d 屏</string>
+    <string name="row_fixed">固定栏</string>
+    <string name="row_current">\u0020· 当前</string>
+
+    <string name="main_title">页内查找</string>
+    <string name="main_subtitle">在任何应用里查找屏幕上的文字。这一屏没有，就自动往下翻。</string>
+    <string name="main_status_off">无障碍服务还没开启</string>
+    <string name="main_status_off_detail">查找需要读取屏幕文字并代你滑动屏幕，这两件事只有无障碍服务能做。</string>
+    <string name="main_status_on">已开启，可以使用了</string>
+    <string name="main_status_on_detail">切到任意应用，点屏幕右侧边缘的把手开始查找。</string>
+    <string name="main_enable">去开启</string>
+    <string name="main_manage">无障碍设置</string>
+    <string name="main_handle">显示屏幕边缘把手</string>
+    <string name="main_handle_detail">常驻在屏幕右侧，可上下拖动</string>
+    <string name="main_system_button">使用系统无障碍按钮</string>
+    <string name="main_system_button_detail">系统会在屏幕上常驻一个悬浮按钮，点它也能打开查找</string>
+    <string name="main_entries_title">唤起方式</string>
+    <string name="main_entries">· 屏幕边缘把手：点一下弹出查找条\n· 快捷设置磁贴：下拉通知栏，编辑磁贴，把“页内查找”拖进去\n· 系统无障碍按钮：打开上面的开关后，点系统的悬浮按钮</string>
+    <string name="main_usage_title">怎么用</string>
+    <string name="main_usage">· 输入文字，当前屏幕的命中会被高亮\n· ↑ ↓ 在命中之间移动；这一屏走完后自动翻屏，触摸屏幕即停\n· 计数里的“+”表示整页还没读完；点计数查看全部结果\n· 图片里的文字读不到</string>
+    <string name="main_demo">打开演示页面试一试</string>
+
+    <string name="demo_title">演示页面</string>
+    <string name="demo_long">长文</string>
+    <string name="demo_list">列表</string>
+    <string name="demo_web">网页</string>
+</resources>
