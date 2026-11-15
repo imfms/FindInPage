@@ -127,6 +127,10 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             false
         }
 
+        // Nothing typed yet: there is nowhere to step to.
+        prev.alpha = INACTIVE_ALPHA
+        next.alpha = INACTIVE_ALPHA
+
         counter.setOnClickListener { listener.onCounter() }
         prev.setOnClickListener {
             val was = typing
@@ -243,8 +247,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             s.count == 0 -> if (s.more) "0+" else "0/0"
             else -> (if (s.index > 0) s.index.toString() else "–") + "/" + s.count + (if (s.more) "+" else "")
         }
-        prev.alpha = if (active) 1f else 0.4f
-        next.alpha = if (active) 1f else 0.4f
+        prev.alpha = if (active) 1f else INACTIVE_ALPHA
+        next.alpha = if (active) 1f else INACTIVE_ALPHA
 
         if (scanning) {
             scanText.text = when (s.activity) {
@@ -334,5 +338,10 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private fun usableArea(): Pair<Float, Float> {
         val bars = SystemBars.edges(ctx, wm)
         return bars.top.toFloat() to (bars.screen - bars.bottom).toFloat()
+    }
+
+    private companion object {
+        /** How faint the previous / next buttons are while there is nothing to search for. */
+        const val INACTIVE_ALPHA = 0.4f
     }
 }

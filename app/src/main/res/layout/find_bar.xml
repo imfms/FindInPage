@@ -97,7 +97,8 @@
                 android:paddingStart="10dp"
                 android:paddingEnd="11dp"
                 android:textColor="@color/on_ink"
-                android:textSize="14sp" />
+                android:textSize="14sp"
+                android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/prev"
