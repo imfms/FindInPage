@@ -39,6 +39,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         fun onSubmit()
         fun onNext(wasTyping: Boolean)
         fun onPrev(wasTyping: Boolean)
+
+        /** Read the whole page and show everything found. */
+        fun onScanAll(wasTyping: Boolean)
         fun onStop()
         fun onClose()
         fun onCounter()
@@ -139,6 +142,14 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             val was = typing
             setTyping(false)
             listener.onNext(was)
+        }
+        // Holding "next" down is the shortcut for reading the whole page.
+        next.setOnLongClickListener {
+            if (input.text.isBlank()) return@setOnLongClickListener false
+            val was = typing
+            setTyping(false)
+            listener.onScanAll(was)
+            true
         }
         close.setOnClickListener { listener.onClose() }
         stop.setOnClickListener { listener.onStop() }

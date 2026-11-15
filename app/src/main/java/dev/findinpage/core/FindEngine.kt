@@ -209,9 +209,10 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      * Reads the whole page: from what is on screen down to the end, then back up from where
      * that stretch began to the top. Ends where it started and shows the results.
      */
-    fun sweep() = launchOp {
+    fun sweep(afterKeyboard: Boolean = false) = launchOp {
         if (query.isBlank()) return@launchOp
-        delay(OVERLAY_DELAY)
+        // Either the keyboard is closing or the results list is; let it get out of the way.
+        if (afterKeyboard) keyboardPause() else delay(OVERLAY_DELAY)
         awaitQuiet()
         ensureRead()
         val home = cur

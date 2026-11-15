@@ -10,7 +10,7 @@
     <string name="recent_title">最近查找</string>
     <string name="stop">停止</string>
     <string name="cd_prev">上一处</string>
-    <string name="cd_next">下一处</string>
+    <string name="cd_next">下一处，长按扫描全页</string>
     <string name="cd_close">关闭查找</string>
     <string name="cd_handle">打开页内查找</string>
     <string name="cd_sheet_close">关闭结果列表</string>
@@ -53,7 +53,7 @@
     <string name="main_entries_title">唤起方式</string>
     <string name="main_entries">· 屏幕边缘把手：点一下弹出查找条\n· 快捷设置磁贴：下拉通知栏，编辑磁贴，把“页内查找”拖进去\n· 系统无障碍按钮：打开上面的开关后，点系统的悬浮按钮</string>
     <string name="main_usage_title">怎么用</string>
-    <string name="main_usage">· 输入文字，当前屏幕的命中会被高亮\n· ↑ ↓ 在命中之间移动；这一屏走完后自动翻屏，触摸屏幕即停\n· 计数里的“+”表示整页还没读完；点计数查看全部结果\n· 图片里的文字读不到</string>
+    <string name="main_usage">· 输入文字，当前屏幕的命中会被高亮\n· ↑ ↓ 在命中之间移动；这一屏走完后自动翻屏，触摸屏幕即停\n· 计数里的“+”表示整页还没读完；点计数查看全部结果\n· 长按 ↓ 扫描全页：自动把整页翻一遍，然后列出所有命中\n· 图片里的文字读不到</string>
     <string name="main_demo">打开演示页面试一试</string>
 
     <string name="demo_title">演示页面</string>

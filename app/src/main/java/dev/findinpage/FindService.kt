@@ -218,6 +218,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         engine?.prev(wasTyping)
     }
 
+    override fun onScanAll(wasTyping: Boolean) {
+        remember()
+        engine?.sweep(wasTyping)
+    }
+
     override fun onStop() {
         engine?.stop()
     }
