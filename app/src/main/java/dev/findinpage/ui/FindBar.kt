@@ -25,8 +25,8 @@ import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
 
 /**
- * The floating find bar: text field, counter, previous / next / close, and above it either
- * the recent searches or a one-line notice.
+ * The floating find bar: text field, counter, previous / next / close, and above it a
+ * one-line notice when there is something to say.
  *
  * It is its own window on top of the app. The window only takes keyboard focus while the
  * user is typing; otherwise keys and the back gesture keep going to the app underneath.
@@ -50,8 +50,6 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
     private val ctx = ContextThemeWrapper(service, R.style.Theme_Find_Overlay)
     private val root = LayoutInflater.from(ctx).inflate(R.layout.find_bar, null) as BarRoot
-    private val recents: View = root.findViewById(R.id.recents)
-    private val chips: LinearLayout = root.findViewById(R.id.recent_chips)
     private val banner: TextView = root.findViewById(R.id.banner)
     private val bar: View = root.findViewById(R.id.bar)
     private val icon: View = root.findViewById(R.id.icon)
@@ -81,7 +79,6 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
     private var shown = false
     private var dockTop = false
-    private var recentItems: List<String> = emptyList()
     private var state: FindEngine.UiState? = null
 
     /** Where the bar rests on screen when docked at the bottom / top and the keyboard is closed. */
@@ -91,8 +88,6 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     /** True while the text field has the keyboard. */
     var typing = false
         private set
-
-    val text: String get() = input.text.toString()
 
     init {
         lp.gravity = Gravity.BOTTOM
@@ -117,7 +112,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 listener.onQuery(s?.toString() ?: "")
-                updatePanels()
+                updateBanner()
             }
         })
         input.setOnEditorActionListener { _, actionId, event ->
@@ -170,30 +165,6 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         shown = false
     }
 
-    fun setRecents(items: List<String>) {
-        recentItems = items
-        chips.removeAllViews()
-        val height = (44 * density).toInt()
-        val pad = (16 * density).toInt()
-        val gap = (8 * density).toInt()
-        for (item in items) {
-            val chip = TextView(ctx)
-            chip.text = item
-            chip.textSize = 14f
-            chip.setTextColor(ctx.getColor(R.color.on_ink))
-            chip.setBackgroundResource(R.drawable.bg_chip)
-            chip.gravity = Gravity.CENTER
-            chip.maxLines = 1
-            chip.setPadding(pad, 0, pad, 0)
-            chip.setOnClickListener {
-                setText(item)
-                submit()
-            }
-            chips.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, height).apply { marginEnd = gap })
-        }
-        updatePanels()
-    }
-
     fun setText(value: String) {
         input.setText(value)
         input.setSelection(input.text.length)
@@ -225,7 +196,6 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
                 root.postDelayed({ if (typing && shown) imm.showSoftInput(input, 0) }, delay)
             }
         }
-        updatePanels()
     }
 
     /** The screen was rotated: the system bars are on different edges now. */
@@ -283,13 +253,12 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
                 else -> ctx.getString(if (s.direction > 0) R.string.scan_seek_down else R.string.scan_seek_up, s.pages)
             }
         }
-        updatePanels()
+        updateBanner()
     }
 
-    private fun updatePanels() {
+    private fun updateBanner() {
         val s = state
         val empty = input.text.isBlank()
-        recents.visibility = if (typing && empty && recentItems.isNotEmpty()) View.VISIBLE else View.GONE
 
         var notice: String? = null
         if (s != null && !empty) {
@@ -313,11 +282,11 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         banner.visibility = if (notice != null) View.VISIBLE else View.GONE
     }
 
-    /** Stacks the panels so the bar itself is always the part nearest the screen edge. */
+    /** Stacks the notice and the bar so the bar itself is always the part nearest the screen edge. */
     private fun arrange() {
         root.removeAllViews()
         val gap = (8 * density).toInt()
-        val order = if (dockTop) listOf(bar, banner, recents) else listOf(recents, banner, bar)
+        val order = if (dockTop) listOf(bar, banner) else listOf(banner, bar)
         for (v in order) {
             val height = if (v === bar) (56 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)

@@ -104,10 +104,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         handle?.hide()
         engine = FindEngine(this, this)
         marks = HighlightOverlay(this, wm).also { it.show() }
-        bar = FindBar(this, wm, this).also {
-            it.setRecents(prefs.recents)
-            it.show()
-        }
+        bar = FindBar(this, wm, this).also { it.show() }
     }
 
     fun closeBar() {
@@ -204,22 +201,18 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     }
 
     override fun onSubmit() {
-        remember()
         engine?.submit()
     }
 
     override fun onNext(wasTyping: Boolean) {
-        remember()
         engine?.next(wasTyping)
     }
 
     override fun onPrev(wasTyping: Boolean) {
-        remember()
         engine?.prev(wasTyping)
     }
 
     override fun onScanAll(wasTyping: Boolean) {
-        remember()
         engine?.sweep(wasTyping)
     }
 
@@ -233,13 +226,6 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     override fun onOutsideTouch() {
         engine?.onOutsideTouch()
-    }
-
-    private fun remember() {
-        val open = bar ?: return
-        if (open.text.isBlank()) return
-        prefs.addRecent(open.text)
-        open.setRecents(prefs.recents)
     }
 
     // ------------------------------------------------------------ results list

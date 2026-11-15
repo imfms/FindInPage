@@ -7,7 +7,6 @@
     <string name="tile_label">页内查找</string>
 
     <string name="find_hint">在此页面查找</string>
-    <string name="recent_title">最近查找</string>
     <string name="stop">停止</string>
     <string name="cd_prev">上一处</string>
     <string name="cd_next">下一处，长按扫描全页</string>
