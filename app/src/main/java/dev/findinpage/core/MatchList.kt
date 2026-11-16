@@ -32,6 +32,10 @@ class Match internal constructor(val id: Int, val key: Long, val zone: Int) {
     var anchor = 0L
         internal set
 
+    /** [Hit.term] of the hit it came from. */
+    var term = 0
+        internal set
+
     /** Where it was on screen in the read numbered [seen]. */
     var screen: List<Box> = emptyList()
         internal set
@@ -106,6 +110,7 @@ class MatchList {
             m.after = h.after
             m.coarse = h.coarse
             m.anchor = h.anchor
+            m.term = h.term
             m.screen = h.boxes
             m.seen = stamp
             if (isNew) {

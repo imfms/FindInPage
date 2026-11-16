@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A matching option: filled with the accent colour while it is switched on. The pill is
+     shorter than the touch target, like the counter. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <inset
+            android:insetBottom="5dp"
+            android:insetTop="5dp">
+            <shape android:shape="rectangle">
+                <solid android:color="@color/accent" />
+                <corners android:radius="12dp" />
+            </shape>
+        </inset>
+    </item>
+    <item>
+        <inset
+            android:insetBottom="5dp"
+            android:insetTop="5dp">
+            <shape android:shape="rectangle">
+                <solid android:color="@color/ink_raised" />
+                <corners android:radius="12dp" />
+            </shape>
+        </inset>
+    </item>
+</selector>

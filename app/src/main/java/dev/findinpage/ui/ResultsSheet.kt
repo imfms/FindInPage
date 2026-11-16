@@ -94,7 +94,6 @@ class ResultsSheet(service: Context, private val wm: WindowManager, private val 
     private inner class RowAdapter : BaseAdapter() {
         var rows: List<FindEngine.Row> = emptyList()
 
-        private val markColor = ctx.getColor(R.color.mark)
         private val inkColor = ctx.getColor(R.color.ink)
 
         override fun getCount(): Int = rows.size
@@ -113,7 +112,7 @@ class ResultsSheet(service: Context, private val wm: WindowManager, private val 
             val to = snippet.length
             snippet.append(row.after)
             if (row.after.length >= CONTEXT_FULL_AFTER) snippet.append('…')
-            snippet.setSpan(BackgroundColorSpan(markColor), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            snippet.setSpan(BackgroundColorSpan(Palette.word(row.term) or OPAQUE), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             snippet.setSpan(ForegroundColorSpan(inkColor), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             snippet.setSpan(StyleSpan(Typeface.BOLD), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             view.findViewById<TextView>(R.id.snippet).text = snippet
@@ -131,5 +130,6 @@ class ResultsSheet(service: Context, private val wm: WindowManager, private val 
         // The reader cuts the surroundings to these lengths; reaching them means there was more.
         const val CONTEXT_FULL_BEFORE = 12
         const val CONTEXT_FULL_AFTER = 18
+        const val OPAQUE = 0xFF000000.toInt()
     }
 }

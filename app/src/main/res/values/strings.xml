@@ -7,6 +7,10 @@
     <string name="tile_label">页内查找</string>
 
     <string name="find_hint">在此页面查找</string>
+    <string name="option_case">大小写</string>
+    <string name="option_loose">忽略空格标点</string>
+    <string name="option_words">多个词</string>
+    <string name="option_regex">正则</string>
     <string name="stop">停止</string>
     <string name="cd_prev">上一处</string>
     <string name="cd_next">下一处，长按扫描全页</string>
@@ -25,6 +29,9 @@
     <string name="banner_top">已到顶部，%1$s。再按 ↑ 跳到最后一处</string>
     <string name="banner_gave_up">已翻 %1$d 屏还没找到。再按一次继续</string>
     <string name="banner_unreadable">这个界面读不到文字</string>
+    <string name="banner_bad_pattern">正则表达式不完整或有误</string>
+    <string name="banner_bad_pattern_at">正则表达式不完整或有误，问题在第 %1$d 个字符附近</string>
+    <string name="banner_too_slow">这个正则表达式在这一页上匹配太慢，已停止。换一种写法试试</string>
     <string name="total_so_far">已读到 %1$d 处</string>
     <string name="total_exact">整页共 %1$d 处</string>
 
@@ -52,7 +59,7 @@
     <string name="main_entries_title">唤起方式</string>
     <string name="main_entries">· 屏幕边缘把手：点一下弹出查找条\n· 快捷设置磁贴：下拉通知栏，编辑磁贴，把“页内查找”拖进去\n· 系统无障碍按钮：打开上面的开关后，点系统的悬浮按钮</string>
     <string name="main_usage_title">怎么用</string>
-    <string name="main_usage">· 输入文字，当前屏幕的命中会被高亮\n· ↑ ↓ 在命中之间移动；这一屏走完后自动翻屏，触摸屏幕即停\n· 计数里的“+”表示整页还没读完；点计数查看全部结果\n· 长按 ↓ 扫描全页：自动把整页翻一遍，然后列出所有命中\n· 图片里的文字读不到</string>
+    <string name="main_usage">· 输入文字，当前屏幕的命中会被高亮\n· ↑ ↓ 在命中之间移动；这一屏走完后自动翻屏，触摸屏幕即停\n· 计数里的“+”表示整页还没读完；点计数查看全部结果\n· 长按 ↓ 扫描全页：自动把整页翻一遍，然后列出所有命中\n· 输入时查找条上方有四个开关：大小写、忽略空格标点、多个词（空格分开，各用一种颜色）、正则\n· 图片里的文字读不到</string>
     <string name="main_demo">打开演示页面试一试</string>
 
     <string name="demo_title">演示页面</string>

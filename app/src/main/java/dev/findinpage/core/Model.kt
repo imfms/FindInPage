@@ -58,11 +58,13 @@ class Hit(
     val partial: Boolean,
     /** [Anchor.key] of the text node it is in, or 0. Used to spot text that is pinned in place. */
     val anchor: Long = 0L,
+    /** Which of the query's words this is, from 0. Decides the highlight colour. */
+    val term: Int = 0,
 ) {
     /** The same hit, known to sit in an element that stays put while the page scrolls under it. */
     fun pinned(viewport: Box): Hit {
         val zone = if (boxes.isNotEmpty() && boxes[0].centerY >= viewport.centerY) Zone.BELOW else Zone.ABOVE
-        return Hit(key, boxes, before, text, after, zone, coarse, partial = false, anchor = anchor)
+        return Hit(key, boxes, before, text, after, zone, coarse, partial = false, anchor = anchor, term = term)
     }
 }
 
@@ -79,4 +81,6 @@ class Snapshot(
     val hits: List<Hit>,
     /** Some character positions were not ready yet (web content loads them lazily); read again soon. */
     val pendingDetail: Boolean,
+    /** The query is a regular expression that took too long on this screen's text; nothing was matched. */
+    val slow: Boolean = false,
 )

@@ -77,7 +77,7 @@ class HighlightOverlay(ctx: Context, private val wm: WindowManager) {
         private fun draw(canvas: Canvas, m: FindEngine.Mark) {
             val radius = 3 * density
             rect.set(m.box.left - 1.5f * density, m.box.top - density, m.box.right + 1.5f * density, m.box.bottom + density)
-            val color = if (m.current) CURRENT else OTHER
+            val color = if (m.current) Palette.CURRENT else Palette.word(m.term)
             if (m.coarse) {
                 // Only the block is known, not the words: a light wash and an outline.
                 fill.color = withAlpha(color, 0x30)
@@ -104,8 +104,6 @@ class HighlightOverlay(ctx: Context, private val wm: WindowManager) {
         private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha shl 24)
 
         private companion object {
-            const val OTHER = 0xFFE58F
-            const val CURRENT = 0xFF9F1C
             const val INK = 0xFF17191E.toInt()
         }
     }

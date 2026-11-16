@@ -42,7 +42,7 @@ class ScreenReader(private val service: AccessibilityService) {
      * Returns null when there is no app window to read.
      * [fresh] drops cached nodes first; use it right after scrolling programmatically.
      */
-    fun read(query: String, fresh: Boolean): Result? {
+    fun read(query: Query, fresh: Boolean): Result? {
         if (fresh && Build.VERSION.SDK_INT >= 33) runCatching { service.clearCache() }
         val root = targetRoot() ?: return null
         val window = Rect().also { root.getBoundsInScreen(it) }
@@ -87,14 +87,23 @@ class ScreenReader(private val service: AccessibilityService) {
 
         val hits = ArrayList<Hit>()
         var pending = false
-        if (query.isNotBlank()) {
+        var slow = false
+        var found: List<List<Found>> = emptyList()
+        if (!query.isBlank) {
+            try {
+                found = query.findInAll(texts.map { it.text }, MATCH_BUDGET_MS)
+            } catch (e: Query.TooSlow) {
+                slow = true
+            }
+        }
+        if (found.isNotEmpty()) {
             val seen = HashSet<Long>()
             var detailed = 0
             for ((index, t) in texts.withIndex()) {
                 if (hits.size >= MAX_HITS) break
-                var at = t.text.indexOf(query, 0, ignoreCase = true)
-                if (at < 0) continue
-                if (t.hasChildren && repeatedBelow(texts, index, query)) continue
+                val here = found[index]
+                if (here.isEmpty()) continue
+                if (t.hasChildren && repeatedBelow(texts, found, index)) continue
 
                 val inContainer = viewport != null && (t.scrollers and containerBit) != 0L
                 val zone = when {
@@ -103,19 +112,14 @@ class ScreenReader(private val service: AccessibilityService) {
                     else -> Zone.BELOW
                 }
                 val clip = if (inContainer) viewport!! else window
-                val starts = ArrayList<Int>()
-                while (at >= 0 && starts.size < MAX_HITS) {
-                    starts.add(at)
-                    at = t.text.indexOf(query, at + query.length, ignoreCase = true)
-                }
 
                 var precise = false
                 if (t.isText && detailed < MAX_DETAILED_NODES && characterKey(t.node) != null) {
                     detailed++
-                    val found = preciseHits(t, starts, query.length, zone, clip, inContainer, canForward, canBackward, hits, seen)
-                    if (found == null) pending = true else precise = true
+                    val added = preciseHits(t, here, zone, clip, inContainer, canForward, canBackward, hits, seen)
+                    if (added == null) pending = true else precise = true
                 }
-                if (!precise) coarseHit(t, starts[0], query.length, zone, clip, inContainer, canForward, canBackward, hits, seen)
+                if (!precise) coarseHit(t, here[0], zone, clip, inContainer, canForward, canBackward, hits, seen)
             }
         }
 
@@ -128,6 +132,7 @@ class ScreenReader(private val service: AccessibilityService) {
             anchors = anchors,
             hits = hits,
             pendingDetail = pending,
+            slow = slow,
         )
         return Result(snapshot, container?.node)
     }
@@ -214,12 +219,11 @@ class ScreenReader(private val service: AccessibilityService) {
      * Web content often reports a link or heading and, below it, the same words again as a
      * plain text node. The deeper node has the better positions, so the outer one is skipped.
      */
-    private fun repeatedBelow(texts: List<TextNode>, index: Int, query: String): Boolean {
+    private fun repeatedBelow(texts: List<TextNode>, found: List<List<Found>>, index: Int): Boolean {
         val outer = texts[index]
         var i = index + 1
         while (i < texts.size && texts[i].depth > outer.depth) {
-            val inner = texts[i].text
-            if (inner.contains(query, ignoreCase = true) && outer.text.contains(inner.trim(), ignoreCase = true)) return true
+            if (found[i].isNotEmpty() && outer.text.contains(texts[i].text.trim(), ignoreCase = true)) return true
             i++
         }
         return false
@@ -284,8 +288,7 @@ class ScreenReader(private val service: AccessibilityService) {
      */
     private fun preciseHits(
         t: TextNode,
-        starts: List<Int>,
-        length: Int,
+        found: List<Found>,
         zone: Int,
         clip: Rect,
         inContainer: Boolean,
@@ -297,18 +300,18 @@ class ScreenReader(private val service: AccessibilityService) {
         var added = 0
         var delivered = false
         var i = 0
-        while (i < starts.size) {
+        while (i < found.size) {
             // One request covers a run of occurrences that sit close together.
-            val from = starts[i]
+            val from = found[i].start
             var j = i
-            while (j + 1 < starts.size && starts[j + 1] + length - from <= MAX_CHARS_PER_REQUEST) j++
-            val rects = characterBounds(t.node, from, starts[j] + length - from, t.text.length)
+            while (j + 1 < found.size && found[j + 1].end - from <= MAX_CHARS_PER_REQUEST) j++
+            // A single occurrence can be long (a regular expression may match whole paragraphs).
+            val length = min(found[j].end - from, MAX_CHARS_PER_OCCURRENCE)
+            val rects = characterBounds(t.node, from, length, t.text.length)
             if (rects != null) {
                 delivered = true
                 for (k in i..j) {
-                    val offset = starts[k] - from
-                    if (offset + length > rects.size) break
-                    val hit = buildHit(t, starts[k], length, rects, offset, zone, clip, inContainer, canForward, canBackward) ?: continue
+                    val hit = buildHit(t, found[k], rects, from, zone, clip, inContainer, canForward, canBackward) ?: continue
                     if (seen.add(spot(hit))) {
                         out.add(hit)
                         added++
@@ -399,23 +402,26 @@ class ScreenReader(private val service: AccessibilityService) {
         return others > 0
     }
 
+    /** [rects] holds the positions of the node's characters from index [base] on. */
     private fun buildHit(
         t: TextNode,
-        start: Int,
-        length: Int,
+        f: Found,
         rects: Array<RectF?>,
-        offset: Int,
+        base: Int,
         zone: Int,
         clip: Rect,
         inContainer: Boolean,
         canForward: Boolean?,
         canBackward: Boolean?,
     ): Hit? {
+        val first = f.start - base
+        val last = min(f.end - base, rects.size) - 1
+        if (first < 0 || last < first) return null
         // Characters that are not laid out or not visible come back as null.
-        var partial = rects[offset] == null || rects[offset + length - 1] == null
+        var partial = rects[first] == null || rects[last] == null
         val lines = ArrayList<RectF>()
         var line: RectF? = null
-        for (c in offset until offset + length) {
+        for (c in first..last) {
             val r = rects[c] ?: continue
             if (r.width() <= 0f || r.height() <= 0f) continue
             if (line != null && r.centerY() >= line.top && r.centerY() <= line.bottom) {
@@ -437,24 +443,13 @@ class ScreenReader(private val service: AccessibilityService) {
         }
         if (boxes.isEmpty()) return null
         if (inContainer && touchesScrollableEdge(boxes, clip, canForward, canBackward)) partial = true
-        return Hit(
-            key = t.text.hashCode().toLong() * 1_000_003L + start,
-            boxes = boxes,
-            before = context(t.text, max(0, start - CONTEXT_BEFORE), start),
-            text = t.text.substring(start, start + length),
-            after = context(t.text, start + length, min(t.text.length, start + length + CONTEXT_AFTER)),
-            zone = zone,
-            coarse = false,
-            partial = partial,
-            anchor = t.anchorKey,
-        )
+        return hit(t, f, boxes, zone, coarse = false, partial = partial)
     }
 
     /** One hit for the whole node when only its bounds are known. */
     private fun coarseHit(
         t: TextNode,
-        start: Int,
-        length: Int,
+        f: Found,
         zone: Int,
         clip: Rect,
         inContainer: Boolean,
@@ -469,18 +464,25 @@ class ScreenReader(private val service: AccessibilityService) {
         // A short block touching the edge will come fully into view later; a tall one may never.
         val short = b.height() * 3 < clip.height()
         val partial = inContainer && short && touchesScrollableEdge(boxes, clip, canForward, canBackward)
-        val hit = Hit(
-            key = t.text.hashCode().toLong() * 1_000_003L + start,
+        val hit = hit(t, f, boxes, zone, coarse = true, partial = partial)
+        if (seen.add(spot(hit))) out.add(hit)
+    }
+
+    private fun hit(t: TextNode, f: Found, boxes: List<Box>, zone: Int, coarse: Boolean, partial: Boolean): Hit {
+        // What matched can be long with a regular expression; the list only needs its start.
+        val shownEnd = min(f.end, f.start + MAX_SHOWN_MATCH)
+        return Hit(
+            key = t.text.hashCode().toLong() * 1_000_003L + f.start,
             boxes = boxes,
-            before = context(t.text, max(0, start - CONTEXT_BEFORE), start),
-            text = t.text.substring(start, start + length),
-            after = context(t.text, start + length, min(t.text.length, start + length + CONTEXT_AFTER)),
+            before = context(t.text, max(0, f.start - CONTEXT_BEFORE), f.start),
+            text = context(t.text, f.start, shownEnd) + (if (shownEnd < f.end) "…" else ""),
+            after = context(t.text, f.end, min(t.text.length, f.end + CONTEXT_AFTER)),
             zone = zone,
-            coarse = true,
+            coarse = coarse,
             partial = partial,
             anchor = t.anchorKey,
+            term = f.term,
         )
-        if (seen.add(spot(hit))) out.add(hit)
     }
 
     /**
@@ -509,6 +511,13 @@ class ScreenReader(private val service: AccessibilityService) {
         private const val MAX_HITS = 500
         private const val MAX_DETAILED_NODES = 200
         private const val MAX_CHARS_PER_REQUEST = 2000
+
+        /** The most characters one request for positions may cover; a platform limit. */
+        private const val MAX_CHARS_PER_OCCURRENCE = 20000
+        private const val MAX_SHOWN_MATCH = 40
+
+        /** How long matching the whole screen may take before a regular expression is given up on. */
+        private const val MATCH_BUDGET_MS = 400L
 
         /** Must be a multiple of [PROBE_EVERY] so the same characters are probed in every chunk. */
         private const val PROBE_CHUNK = 16000

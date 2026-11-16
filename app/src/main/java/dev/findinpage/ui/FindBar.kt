@@ -18,15 +18,17 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.findinpage.R
 import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
+import dev.findinpage.core.Options
 
 /**
- * The floating find bar: text field, counter, previous / next / close, and above it a
- * one-line notice when there is something to say.
+ * The floating find bar: text field, counter, previous / next / close. Above it, while
+ * typing, the matching options; and a one-line notice when there is something to say.
  *
  * It is its own window on top of the app. The window only takes keyboard focus while the
  * user is typing; otherwise keys and the back gesture keep going to the app underneath.
@@ -35,7 +37,11 @@ import dev.findinpage.core.FindEngine
 class FindBar(service: Context, private val wm: WindowManager, private val listener: Listener) {
 
     interface Listener {
-        fun onQuery(text: String)
+        /** The typed text or the way it is to be matched changed. */
+        fun onQuery(text: String, options: Options)
+
+        /** The user switched a matching option; worth remembering for next time. */
+        fun onOptions(options: Options)
         fun onSubmit()
         fun onNext(wasTyping: Boolean)
         fun onPrev(wasTyping: Boolean)
@@ -51,8 +57,13 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private val ctx = ContextThemeWrapper(service, R.style.Theme_Find_Overlay)
     private val root = LayoutInflater.from(ctx).inflate(R.layout.find_bar, null) as BarRoot
     private val banner: TextView = root.findViewById(R.id.banner)
+    private val optionsRow: View = root.findViewById(R.id.options)
+    private val optionCase: TextView = root.findViewById(R.id.option_case)
+    private val optionLoose: TextView = root.findViewById(R.id.option_loose)
+    private val optionWords: TextView = root.findViewById(R.id.option_words)
+    private val optionRegex: TextView = root.findViewById(R.id.option_regex)
     private val bar: View = root.findViewById(R.id.bar)
-    private val icon: View = root.findViewById(R.id.icon)
+    private val icon: ImageView = root.findViewById(R.id.icon)
     private val spinner: View = root.findViewById(R.id.spinner)
     private val input: EditText = root.findViewById(R.id.input)
     private val idleGroup: View = root.findViewById(R.id.idle_group)
@@ -80,6 +91,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private var shown = false
     private var dockTop = false
     private var state: FindEngine.UiState? = null
+    private var options = Options()
 
     /** Where the bar rests on screen when docked at the bottom / top and the keyboard is closed. */
     private var restBottom: Box? = null
@@ -111,7 +123,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                listener.onQuery(s?.toString() ?: "")
+                listener.onQuery(s?.toString() ?: "", options)
                 updateBanner()
             }
         })
@@ -126,6 +138,12 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             if (e.actionMasked == MotionEvent.ACTION_DOWN && !typing) setTyping(true)
             false
         }
+
+        optionCase.setOnClickListener { setOptions(options.copy(matchCase = !options.matchCase), byUser = true) }
+        optionLoose.setOnClickListener { setOptions(options.copy(loose = !options.loose), byUser = true) }
+        optionWords.setOnClickListener { setOptions(options.copy(words = !options.words), byUser = true) }
+        optionRegex.setOnClickListener { setOptions(options.copy(regex = !options.regex), byUser = true) }
+        showOptions()
 
         // Nothing typed yet: there is nowhere to step to.
         prev.alpha = INACTIVE_ALPHA
@@ -169,6 +187,33 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         shown = false
     }
 
+    /**
+     * Sets how the typed text is matched. [byUser] is true for a tap on one of the switches:
+     * the search is then run again and the choice reported so it can be remembered.
+     */
+    fun setOptions(value: Options, byUser: Boolean = false) {
+        options = value
+        showOptions()
+        if (byUser) {
+            listener.onOptions(value)
+            listener.onQuery(input.text.toString(), value)
+            updateBanner()
+        }
+    }
+
+    private fun showOptions() {
+        optionCase.isSelected = options.matchCase
+        optionRegex.isSelected = options.regex
+        // A regular expression says for itself what to do about spaces and alternatives.
+        for ((chip, on) in listOf(optionLoose to options.loose, optionWords to options.words)) {
+            chip.isSelected = on && !options.regex
+            chip.isEnabled = !options.regex
+            chip.alpha = if (options.regex) INACTIVE_ALPHA else 1f
+        }
+        // With the switches out of sight, the magnifier still says something is switched on.
+        icon.setColorFilter(ctx.getColor(if (options.anyOn) R.color.accent else R.color.on_ink_dim))
+    }
+
     fun setText(value: String) {
         input.setText(value)
         input.setSelection(input.text.length)
@@ -190,6 +235,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         }
         lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        optionsRow.visibility = if (on) View.VISIBLE else View.GONE
         applyInsets()
         wm.updateSafely(root, lp)
         if (on) {
@@ -279,6 +325,10 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
                     FindEngine.Notice.AT_TOP -> ctx.getString(R.string.banner_top, total)
                     FindEngine.Notice.GAVE_UP -> ctx.getString(R.string.banner_gave_up, s.pages)
                     FindEngine.Notice.UNREADABLE -> ctx.getString(R.string.banner_unreadable)
+                    FindEngine.Notice.TOO_SLOW -> ctx.getString(R.string.banner_too_slow)
+                    FindEngine.Notice.BAD_PATTERN ->
+                        if (s.problemAt >= 0) ctx.getString(R.string.banner_bad_pattern_at, s.problemAt + 1)
+                        else ctx.getString(R.string.banner_bad_pattern)
                 }
             }
         }
@@ -286,11 +336,11 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         banner.visibility = if (notice != null) View.VISIBLE else View.GONE
     }
 
-    /** Stacks the notice and the bar so the bar itself is always the part nearest the screen edge. */
+    /** Stacks notice, options and bar so the bar itself is always the part nearest the screen edge. */
     private fun arrange() {
         root.removeAllViews()
         val gap = (8 * density).toInt()
-        val order = if (dockTop) listOf(bar, banner) else listOf(banner, bar)
+        val order = if (dockTop) listOf(bar, optionsRow, banner) else listOf(banner, optionsRow, bar)
         for (v in order) {
             val height = if (v === bar) (56 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)

@@ -16,6 +16,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
+import dev.findinpage.core.Options
 import dev.findinpage.ui.FindBar
 import dev.findinpage.ui.HandleOverlay
 import dev.findinpage.ui.HighlightOverlay
@@ -104,7 +105,10 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         handle?.hide()
         engine = FindEngine(this, this)
         marks = HighlightOverlay(this, wm).also { it.show() }
-        bar = FindBar(this, wm, this).also { it.show() }
+        bar = FindBar(this, wm, this).also {
+            it.setOptions(prefs.options)
+            it.show()
+        }
     }
 
     fun closeBar() {
@@ -196,8 +200,12 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     // ---------------------------------------------------------------- find bar
 
-    override fun onQuery(text: String) {
-        engine?.setQuery(text)
+    override fun onQuery(text: String, options: Options) {
+        engine?.setQuery(text, options)
+    }
+
+    override fun onOptions(options: Options) {
+        prefs.options = options
     }
 
     override fun onSubmit() {
@@ -262,6 +270,16 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
                         openBar()
                         bar?.setText(intent.getStringExtra("q") ?: "")
                     }
+                    // e.g. --ez words true --ez loose true ; anything not given is switched off
+                    "options" -> bar?.setOptions(
+                        Options(
+                            matchCase = intent.getBooleanExtra("case", false),
+                            loose = intent.getBooleanExtra("loose", false),
+                            words = intent.getBooleanExtra("words", false),
+                            regex = intent.getBooleanExtra("regex", false),
+                        ),
+                        byUser = true,
+                    )
                     "submit" -> bar?.submit()
                     "next" -> bar?.let { b ->
                         val was = b.typing

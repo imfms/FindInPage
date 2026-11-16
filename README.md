@@ -15,7 +15,25 @@
 
 计数里的 `+` 表示这页还有没读过的部分。应用只告诉我们屏幕上有什么，屏幕外的内容要滚过去才读得到，所以总数是边滚边知道的。读完整页后 `+` 消失。
 
-其他唤起方式：
+### 匹配方式
+
+输入时，查找条上方有四个开关，默认全关，上次的选择会记住。只要有一个开着，查找条左边的放大镜会变成橙色。
+
+| 开关 | 打开后 | 例子 |
+| --- | --- | --- |
+| 大小写 | 大小写必须一致 | `Apps` 不再命中 `apps` |
+| 忽略空格标点 | 页面文字和查找词里的空格、换行、标点都跳过 | `13800000000` 命中 `138-0000-0000` |
+| 多个词 | 用空格分开几个词，命中任意一个都算，每个词一种颜色 | `退款 发票` |
+| 正则 | 查找词按正则表达式解释 | `10[0-2]\d` |
+
+默认（全关）是按输入的原样查找，不区分大小写，空格也算查找词的一部分。
+
+正则用的是 RE2 语法：常用写法都支持，但没有反向引用（`\1`）和环视（`(?=…)`）。换来的是匹配时间有保证，不会有写法让它卡死。打开正则后，“忽略空格标点”和“多个词”不起作用，因为正则自己就能表达。正则没写完或写错时，页面上保留上一次的结果，停顿片刻后才提示。
+
+所有匹配都在同一块文字内进行：如果应用把一个词拆成了两个独立的文字块，哪种方式都匹配不到。
+
+### 其他唤起方式
+
 
 - 快捷设置磁贴：下拉通知栏，编辑磁贴，把“页内查找”拖进去。
 - 系统无障碍按钮：在应用里打开“使用系统无障碍按钮”。系统会常驻一个悬浮按钮，默认关闭。
@@ -40,6 +58,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 | 部分 | 文件 | 做什么 |
 | --- | --- | --- |
+| 匹配 | `core/Query.kt` | 把输入的文字和四个开关变成一次查找，在一段文字里找出所有出现的位置 |
 | 读屏 | `core/ScreenReader.kt` | 遍历前台应用的无障碍节点，找出查询词出现的位置，精确到每个字的屏幕坐标 |
 | 位移测量 | `core/Shift.kt` | 比较前后两次读屏里相同的文字，算出页面滚动了多少像素 |
 | 命中列表 | `core/MatchList.kt` | 把每次读屏的结果合并成一份按阅读顺序排列的列表，同一处命中滚动后不重复计数 |
@@ -61,6 +80,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ```sh
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd query --es q 退款
+adb shell am broadcast -a dev.findinpage.DEBUG --es cmd options --ez words true --ez loose true   # 开关：case / loose / words / regex，没写的算关
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd submit   # 相当于按搜索键
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd next     # 还有 prev / sweep / results / stop / close
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd dump     # 把当前状态和命中列表写进日志

@@ -46,5 +46,8 @@ kotlin {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // Regular expressions that always finish in time proportional to the text. The platform's
+    // own engine can take practically forever on some patterns and cannot be interrupted.
+    implementation("com.google.re2j:re2j:1.7")
     testImplementation("junit:junit:4.13.2")
 }

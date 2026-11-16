@@ -53,7 +53,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         fun showResults()
     }
 
-    enum class Notice { NONE, NOT_ON_SCREEN, NOT_FOUND, AT_BOTTOM, AT_TOP, GAVE_UP, UNREADABLE }
+    enum class Notice { NONE, NOT_ON_SCREEN, NOT_FOUND, AT_BOTTOM, AT_TOP, GAVE_UP, UNREADABLE, BAD_PATTERN, TOO_SLOW }
 
     enum class Activity { NONE, SEEKING, SWEEPING, TRAVELLING }
 
@@ -70,9 +70,15 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         val direction: Int,
         val pages: Int,
         val notice: Notice,
+        /**
+         * With [Notice.BAD_PATTERN]: where in the typed text the regular expression goes
+         * wrong, or -1 if that is not known.
+         */
+        val problemAt: Int = -1,
     )
 
-    class Mark(val box: Box, val current: Boolean, val coarse: Boolean)
+    /** [term] is which of the query's words it is, for its colour. */
+    class Mark(val box: Box, val current: Boolean, val coarse: Boolean, val term: Int)
 
     class Row(
         val id: Int,
@@ -82,6 +88,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         /** Which screenful of the page it is on, from 1; 0 for text outside the scrolling area. */
         val screen: Int,
         val current: Boolean,
+        val term: Int,
     )
 
     private enum class Step { MOVED, BLOCKED, CANCELLED, FAILED }
@@ -93,7 +100,21 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     private val scroller = Scroller(service)
     private val density = service.resources.displayMetrics.density
 
+    /** What is being searched for. [query] is its text as typed, for showing back to the user. */
     private var query = ""
+    private var matcher = Query.NONE
+
+    /**
+     * The typed text is a regular expression that does not parse. While it is merely being
+     * typed nothing is said ([pendingProblem]); it becomes [problem] if it stays that way.
+     * Until it parses, the last query that did stays in effect.
+     */
+    private var problem: Query.Problem? = null
+    private var pendingProblem: Query.Problem? = null
+    private var problemJob: Job? = null
+
+    /** The regular expression was too slow on this page; it is not tried again until the query changes. */
+    private var slow = false
     private val list = MatchList()
     private var visible: List<Match> = emptyList()
     private var loose: List<Hit> = emptyList()
@@ -153,9 +174,28 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
     // ---------------------------------------------------------------- commands
 
-    fun setQuery(text: String) {
-        if (text == query) return
+    fun setQuery(text: String, options: Options) {
+        val parsed = Query.parse(text, options)
+        problemJob?.cancel()
+        if (parsed.problem != null) {
+            // Probably half typed: keep what is on screen, and only say so if it stays wrong.
+            pendingProblem = parsed.problem
+            problemJob = scope.launch {
+                delay(PROBLEM_DELAY)
+                complain()
+            }
+            return
+        }
+        pendingProblem = null
+        val hadProblem = problem != null
+        problem = null
+        if (parsed.sameAs(matcher)) {
+            if (hadProblem) publish()
+            return
+        }
+        matcher = parsed
         query = text
+        slow = false
         cancelOp()
         refreshJob?.cancel()
         startOver()
@@ -166,26 +206,44 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         notice = Notice.NONE
         detailRetries = 0
         publish()
-        scheduleRefresh(if (text.isBlank()) 0 else TYPING_DELAY)
+        scheduleRefresh(if (parsed.isBlank) 0 else TYPING_DELAY)
+    }
+
+    /** If the typed text is a broken regular expression, says so now. True if it is. */
+    private fun complain(): Boolean {
+        val wrong = pendingProblem ?: return false
+        problemJob?.cancel()
+        problem = wrong
+        publish()
+        return true
     }
 
     /** The search key: go to the first occurrence, looking further down if this screen has none. */
-    fun submit() = launchOp {
-        if (query.isBlank()) return@launchOp
-        keyboardPause()
-        val c = cur
-        if (c != null) travelTo(c) else go(1)
+    fun submit() {
+        if (complain()) return
+        launchOp {
+            if (matcher.isBlank) return@launchOp
+            keyboardPause()
+            val c = cur
+            if (c != null) travelTo(c) else go(1)
+        }
     }
 
     /** [afterKeyboard]: the keyboard was open a moment ago and is closing. */
-    fun next(afterKeyboard: Boolean = false) = launchOp {
-        if (afterKeyboard) keyboardPause()
-        go(1)
+    fun next(afterKeyboard: Boolean = false) {
+        if (complain()) return
+        launchOp {
+            if (afterKeyboard) keyboardPause()
+            go(1)
+        }
     }
 
-    fun prev(afterKeyboard: Boolean = false) = launchOp {
-        if (afterKeyboard) keyboardPause()
-        go(-1)
+    fun prev(afterKeyboard: Boolean = false) {
+        if (complain()) return
+        launchOp {
+            if (afterKeyboard) keyboardPause()
+            go(-1)
+        }
     }
 
     /** While the keyboard closes, the find bar drops to the screen edge and the app may lay out again. */
@@ -209,8 +267,13 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      * Reads the whole page: from what is on screen down to the end, then back up from where
      * that stretch began to the top. Ends where it started and shows the results.
      */
-    fun sweep(afterKeyboard: Boolean = false) = launchOp {
-        if (query.isBlank()) return@launchOp
+    fun sweep(afterKeyboard: Boolean = false) {
+        if (complain()) return
+        launchOp { sweepNow(afterKeyboard) }
+    }
+
+    private suspend fun sweepNow(afterKeyboard: Boolean) {
+        if (matcher.isBlank) return
         // Either the keyboard is closing or the results list is; let it get out of the way.
         if (afterKeyboard) keyboardPause() else delay(OVERLAY_DELAY)
         awaitQuiet()
@@ -271,7 +334,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     }
 
     fun refresh() {
-        if (query.isNotBlank()) scheduleRefresh(0)
+        if (!matcher.isBlank) scheduleRefresh(0)
     }
 
     fun rows(): List<Row> {
@@ -279,7 +342,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         val origin = topAt ?: spans.first()?.from ?: 0f
         return list.items.map { m ->
             val screen = if (m.zone == Zone.SCROLL) max(1, floor((m.top - origin) / height).toInt() + 1) else 0
-            Row(m.id, m.before, m.text, m.after, screen, m === cur)
+            Row(m.id, m.before, m.text, m.after, screen, m === cur, m.term)
         }
     }
 
@@ -307,14 +370,14 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 lastScrollAt = SystemClock.uptimeMillis()
                 scrollSeen = true
                 val page = trackScroll(event)
-                if (busy || query.isBlank()) return
+                if (busy || matcher.isBlank) return
                 if (page) host.hideMarks()
                 scheduleRefresh(SCROLL_DELAY)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                if (!busy && query.isNotBlank()) scheduleRefresh(CONTENT_DELAY)
+                if (!busy && !matcher.isBlank) scheduleRefresh(CONTENT_DELAY)
             }
         }
     }
@@ -371,7 +434,8 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     }
 
     private suspend fun read(fresh: Boolean): ScreenReader.Result? {
-        val q = query
+        // A pattern already found too slow here is not run again; the page is still read.
+        val q = if (slow) Query.NONE else matcher
         return withContext(readerDispatcher) {
             try {
                 reader.read(q, fresh)
@@ -437,6 +501,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         scrollSeen = false
         if (reset) startOver()
         if (container != result.container) lastScrollY = -1
+        if (s.slow) slow = true
         snap = s
         container = result.container
 
@@ -524,13 +589,17 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     }
 
     private fun publish(showMarks: Boolean = true) {
-        val active = query.isNotBlank()
+        val active = !matcher.isBlank
         val items = list.items
         val more = hasMore()
         var shown = notice
-        if (active && ready && activity == Activity.NONE && shown == Notice.NONE) {
+        val wrong = problem
+        if (wrong != null) {
+            shown = Notice.BAD_PATTERN
+        } else if (active && ready && activity == Activity.NONE && shown == Notice.NONE) {
             shown = when {
                 unreadable -> Notice.UNREADABLE
+                slow -> Notice.TOO_SLOW
                 items.isNotEmpty() -> Notice.NONE
                 more -> Notice.NOT_ON_SCREEN
                 else -> Notice.NOT_FOUND
@@ -546,11 +615,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             direction = direction,
             pages = pages,
             notice = shown,
+            problemAt = wrong?.position ?: -1,
         )
         val marks = ArrayList<Mark>()
         if (active && showMarks) {
-            for (m in visible) for (b in m.screen) marks.add(Mark(b, m === cur, m.coarse))
-            for (h in loose) for (b in h.boxes) marks.add(Mark(b, false, h.coarse))
+            for (m in visible) for (b in m.screen) marks.add(Mark(b, m === cur, m.coarse, m.term))
+            for (h in loose) for (b in h.boxes) marks.add(Mark(b, false, h.coarse, h.term))
         }
         host.render(state, marks)
     }
@@ -584,7 +654,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     // -------------------------------------------------------------- navigation
 
     private suspend fun go(dir: Int) {
-        if (query.isBlank()) return
+        if (matcher.isBlank) return
         awaitQuiet()
         ensureRead()
         val from = origin()
@@ -1003,6 +1073,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         private const val TAG = "FindInPage"
 
         private const val TYPING_DELAY = 120L
+
+        /** How long a regular expression may stay broken while being typed before it is pointed out. */
+        private const val PROBLEM_DELAY = 900L
         private const val KEYBOARD_DELAY = 280L
         private const val SCROLL_DELAY = 60L
         private const val CONTENT_DELAY = 140L
