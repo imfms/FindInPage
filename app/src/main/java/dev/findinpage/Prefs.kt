@@ -35,6 +35,11 @@ class Prefs(context: Context) {
         get() = store.getFloat(KEY_HANDLE_Y, 0.6f)
         set(value) = store.edit().putFloat(KEY_HANDLE_Y, value.coerceIn(0f, 1f)).apply()
 
+    /** How many screens auto-scrolling may go through in one go before it stops and says so. */
+    var maxPages: Int
+        get() = store.getInt(KEY_MAX_PAGES, DEFAULT_MAX_PAGES)
+        set(value) = store.edit().putInt(KEY_MAX_PAGES, value).apply()
+
     /** The matching options as last left. All off until the user turns one on. */
     var options: Options
         get() = Options(
@@ -54,6 +59,8 @@ class Prefs(context: Context) {
         const val KEY_HANDLE = "handle"
         const val KEY_SYSTEM_SHORTCUT = "system_shortcut"
         const val KEY_HANDLE_Y = "handle_y"
+        const val KEY_MAX_PAGES = "max_pages"
+        const val DEFAULT_MAX_PAGES = 100
         const val KEY_OPTION_CASE = "option_case"
         const val KEY_OPTION_LOOSE = "option_loose"
         const val KEY_OPTION_WORDS = "option_words"

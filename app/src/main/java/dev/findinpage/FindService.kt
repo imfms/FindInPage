@@ -103,10 +103,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         }
         listen(true)
         handle?.hide()
-        engine = FindEngine(this, this)
+        engine = FindEngine(this, this).also { it.maxPages = prefs.maxPages }
         marks = HighlightOverlay(this, wm).also { it.show() }
         bar = FindBar(this, wm, this).also {
             it.setOptions(prefs.options)
+            it.setMaxPages(prefs.maxPages)
             it.show()
         }
     }
@@ -208,6 +209,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         prefs.options = options
     }
 
+    override fun onMaxPages(pages: Int) {
+        prefs.maxPages = pages
+        engine?.maxPages = pages
+    }
+
     override fun onSubmit() {
         engine?.submit()
     }
@@ -280,6 +286,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
                         ),
                         byUser = true,
                     )
+                    "panel" -> bar?.setExpanded(intent.getBooleanExtra("open", true))
                     "submit" -> bar?.submit()
                     "next" -> bar?.let { b ->
                         val was = b.typing

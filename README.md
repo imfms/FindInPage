@@ -15,9 +15,11 @@
 
 计数里的 `+` 表示这页还有没读过的部分。应用只告诉我们屏幕上有什么，屏幕外的内容要滚过去才读得到，所以总数是边滚边知道的。读完整页后 `+` 消失。
 
-### 匹配方式
+### 高级功能
 
-输入时，查找条上方有四个开关，默认全关，上次的选择会记住。只要有一个开着，查找条左边的放大镜会变成橙色。
+查找条右上角有一个带小箭头的凸起，点它向上展开“高级”面板；再点面板右上角的箭头收起。开始查找（搜索键、↑ ↓、长按 ↓）时面板会自动收起。面板里有两样东西：匹配方式的四个开关，和“最多连续翻屏”。
+
+**匹配方式。** 四个开关默认全关，上次的选择会记住。只要有一个开着，查找条左边的放大镜和右上角的小箭头会变成橙色。
 
 | 开关 | 打开后 | 例子 |
 | --- | --- | --- |
@@ -31,6 +33,8 @@
 正则用的是 RE2 语法：常用写法都支持，但没有反向引用（`\1`）和环视（`(?=…)`）。换来的是匹配时间有保证，不会有写法让它卡死。打开正则后，“忽略空格标点”和“多个词”不起作用，因为正则自己就能表达。正则没写完或写错时，页面上保留上一次的结果，停顿片刻后才提示。
 
 所有匹配都在同一块文字内进行：如果应用把一个词拆成了两个独立的文字块，哪种方式都匹配不到。
+
+**最多连续翻屏。** 自动翻屏和扫描全页一次最多翻多少屏，可选 10、20、50、100、200、500，默认 100。到了这个数还没找到就停下并提示，再按一次继续。会不断加载新内容的页面没有尽头，所以需要这个上限。
 
 ### 其他唤起方式
 
@@ -81,6 +85,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 ```sh
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd query --es q 退款
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd options --ez words true --ez loose true   # 开关：case / loose / words / regex，没写的算关
+adb shell am broadcast -a dev.findinpage.DEBUG --es cmd panel    # 展开高级面板；加 --ez open false 收起
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd submit   # 相当于按搜索键
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd next     # 还有 prev / sweep / results / stop / close
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd dump     # 把当前状态和命中列表写进日志
@@ -103,5 +108,5 @@ adb shell am start -n dev.findinpage/.DemoActivity --ei page 0   # 0 长文，1 
 - **不给字符位置的应用只能整块高亮。** 例如 Flutter 应用，命中所在的整段文字会被框出来，而不是精确到词。
 - **键盘打开时，被键盘和查找条挡住的命中读不到。** 收起键盘后会补上。
 - **竖向拖动另有含义的界面不会自动翻屏。** 例如桌面（上滑是打开应用抽屉）。这类界面不提供滚动方式，查找只在当前屏幕内进行。
-- **无限加载的信息流没有“底”。** 自动翻屏最多连续翻 60 屏，扫描全页最多 200 屏，之后停下。
+- **无限加载的信息流没有“底”。** 自动翻屏和扫描全页翻到“最多连续翻屏”设定的屏数（默认 100）就停下。
 - **边缘把手会显示在通知栏之上。**

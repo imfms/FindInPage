@@ -100,6 +100,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     private val scroller = Scroller(service)
     private val density = service.resources.displayMetrics.density
 
+    /**
+     * How many screens one run of auto-scrolling may go through before it stops. Pages that
+     * load more as they are scrolled have no end, so there has to be a limit; the user sets it.
+     */
+    var maxPages = 100
+
     /** What is being searched for. [query] is its text as typed, for showing back to the user. */
     private var query = ""
     private var matcher = Query.NONE
@@ -298,7 +304,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 val r = step(dir, Float.MAX_VALUE)
                 if (epoch != startEpoch || r == Step.CANCELLED || r == Step.FAILED) stopped = true
                 pages++
-                if (pages >= MAX_SWEEP_PAGES) stopped = true
+                if (pages >= maxPages) stopped = true
                 publish()
             }
             if (stopped) break
@@ -780,7 +786,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             found = targetFrom(base, dir)?.takeIf { it !== base }
             if (found != null || last == Step.BLOCKED) break
             pages++
-            if (pages >= MAX_SEEK_PAGES) {
+            if (pages >= maxPages) {
                 notice = Notice.GAVE_UP
                 break
             }
@@ -1118,8 +1124,6 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         private const val STILL = 3f
         private const val PRUNE_LIMIT = 400
 
-        private const val MAX_SEEK_PAGES = 60
-        private const val MAX_SWEEP_PAGES = 200
         private const val MAX_TRAVEL_STEPS = 250
     }
 }
