@@ -29,10 +29,10 @@ class MainActivity : Activity() {
             }
         }
         findViewById<Switch>(R.id.system_button_switch).apply {
-            isChecked = prefs.systemButton
+            isChecked = prefs.systemShortcut
             setOnCheckedChangeListener { _, checked ->
-                prefs.systemButton = checked
-                FindService.instance?.syncSystemButton()
+                prefs.systemShortcut = checked
+                FindService.instance?.syncSystemShortcut()
             }
         }
         findViewById<TextView>(R.id.demo).setOnClickListener {

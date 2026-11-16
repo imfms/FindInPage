@@ -19,13 +19,16 @@ class Prefs(context: Context) {
         set(value) = store.edit().putBoolean(KEY_HANDLE, value).apply()
 
     /**
-     * Whether to ask the system for its accessibility button as another way to open the bar.
-     * Off by default: on recent Android versions asking for it puts a floating button on
-     * screen at all times, which mostly duplicates the edge tab.
+     * Whether the system's accessibility shortcut opens the find bar. The shortcut is whatever
+     * the user picked in the system settings: a floating button, or with gesture navigation
+     * a two-finger swipe up from the bottom of the screen.
+     *
+     * On by default. With this off the system no longer hands the shortcut to us, and
+     * using it switches the whole service off and on instead.
      */
-    var systemButton: Boolean
-        get() = store.getBoolean(KEY_SYSTEM_BUTTON, false)
-        set(value) = store.edit().putBoolean(KEY_SYSTEM_BUTTON, value).apply()
+    var systemShortcut: Boolean
+        get() = store.getBoolean(KEY_SYSTEM_SHORTCUT, true)
+        set(value) = store.edit().putBoolean(KEY_SYSTEM_SHORTCUT, value).apply()
 
     /** Vertical position of the edge tab, as a fraction of the screen height. */
     var handleY: Float
@@ -49,7 +52,7 @@ class Prefs(context: Context) {
 
     private companion object {
         const val KEY_HANDLE = "handle"
-        const val KEY_SYSTEM_BUTTON = "system_button"
+        const val KEY_SYSTEM_SHORTCUT = "system_shortcut"
         const val KEY_HANDLE_Y = "handle_y"
         const val KEY_OPTION_CASE = "option_case"
         const val KEY_OPTION_LOOSE = "option_loose"

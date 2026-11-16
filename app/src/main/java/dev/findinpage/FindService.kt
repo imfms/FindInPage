@@ -50,7 +50,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         wm = getSystemService(WindowManager::class.java)
         prefs = Prefs(this)
         listen(false)
-        syncSystemButton()
+        syncSystemShortcut()
         handle = HandleOverlay(this, wm, prefs) { openBar() }
         syncHandle()
         accessibilityButtonController.registerAccessibilityButtonCallback(
@@ -142,11 +142,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         if (prefs.handleEnabled && bar == null) handle?.show() else handle?.hide()
     }
 
-    /** Asks the system for its accessibility button, or gives it back, to match the setting. */
-    fun syncSystemButton() {
+    /** Takes the system's accessibility shortcut for opening the bar, or gives it back, to match the setting. */
+    fun syncSystemShortcut() {
         val info = serviceInfo ?: return
         val flag = AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON
-        info.flags = if (prefs.systemButton) info.flags or flag else info.flags and flag.inv()
+        info.flags = if (prefs.systemShortcut) info.flags or flag else info.flags and flag.inv()
         serviceInfo = info
     }
 
