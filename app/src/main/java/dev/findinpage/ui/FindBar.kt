@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Region
-import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.text.Editable
 import android.text.TextWatcher
@@ -20,7 +19,6 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -30,8 +28,8 @@ import dev.findinpage.core.FindEngine
 import dev.findinpage.core.Options
 
 /**
- * The floating find bar: text field, counter, previous / next / close. A tab on its corner
- * opens the advanced panel (matching options and settings) above it, and above that sits
+ * The floating find bar: advanced button, text field, counter, previous / next / close.
+ * The advanced panel (matching options and settings) opens above it, and above that sits
  * a one-line notice when there is something to say.
  *
  * It is its own window on top of the app. The window only takes keyboard focus while the
@@ -66,9 +64,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private val banner: TextView = root.findViewById(R.id.banner)
     private val panel: View = root.findViewById(R.id.panel)
     private val collapse: View = root.findViewById(R.id.collapse)
-    private val tabRow: View = root.findViewById(R.id.tab_row)
-    private val tab: View = root.findViewById(R.id.tab)
-    private val tabIcon: ImageView = root.findViewById(R.id.tab_icon)
+    private val advanced: View = root.findViewById(R.id.advanced)
     private val pagesLess: View = root.findViewById(R.id.pages_less)
     private val pagesMore: View = root.findViewById(R.id.pages_more)
     private val pagesValue: TextView = root.findViewById(R.id.pages_value)
@@ -164,7 +160,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         optionRegex.setOnClickListener { setOptions(options.copy(regex = !options.regex), byUser = true) }
         showOptions()
 
-        tab.setOnClickListener { setExpanded(true) }
+        advanced.setOnClickListener { setExpanded(!expanded) }
         collapse.setOnClickListener { setExpanded(false) }
         pagesLess.setOnClickListener { stepPages(-1) }
         pagesMore.setOnClickListener { stepPages(1) }
@@ -238,17 +234,16 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             chip.isEnabled = !options.regex
             chip.alpha = if (options.regex) INACTIVE_ALPHA else 1f
         }
-        // With the switches out of sight, the magnifier and the tab still say something is switched on.
+        // With the switches out of sight, the advanced button still says something is switched on.
         icon.setColorFilter(ctx.getColor(if (options.anyOn) R.color.accent else R.color.on_ink_dim))
-        tabIcon.setColorFilter(ctx.getColor(if (options.anyOn) R.color.accent else R.color.on_ink_dim))
     }
 
-    /** Opens or closes the advanced panel. Open, it stands where the tab was. */
+    /** Opens or closes the advanced panel. */
     fun setExpanded(on: Boolean) {
         if (expanded == on) return
         expanded = on
         panel.visibility = if (on) View.VISIBLE else View.GONE
-        tabRow.visibility = if (on) View.GONE else View.VISIBLE
+        advanced.isSelected = on
     }
 
     /** Sets the auto-scroll limit shown in the panel, to the nearest value it offers. */
@@ -348,6 +343,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         scanGroup.visibility = if (scanning) View.VISIBLE else View.GONE
         icon.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
         spinner.visibility = if (scanning) View.VISIBLE else View.GONE
+        advanced.isEnabled = !scanning
 
         counter.visibility = if (active && s.ready) View.VISIBLE else View.GONE
         counter.text = when {
@@ -398,57 +394,35 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     }
 
     /**
-     * Stacks the pieces so the bar itself is always nearest the screen edge, with the tab
-     * (or the panel that replaces it) next to it and the notice furthest out.
+     * Stacks the pieces so the bar itself is always nearest the screen edge, with the
+     * advanced panel next to it and the notice furthest out.
      */
     private fun arrange() {
         root.removeAllViews()
         val gap = (8 * density).toInt()
-        // The lip is drawn small and low so it does not draw the eye. Where the window can
-        // let touches through around it (see limitTouches), the area that responds to a
-        // touch is a good deal larger than what is drawn.
-        val tabVisible = (TAB_VISIBLE_DP * density).toInt()
-        val tabHeight = if (Build.VERSION.SDK_INT >= 33) (44 * density).toInt() else (TAB_FALLBACK_DP * density).toInt()
-        val order = if (dockTop) listOf(bar, tabRow, panel, banner) else listOf(banner, panel, tabRow, bar)
+        val order = if (dockTop) listOf(bar, panel, banner) else listOf(banner, panel, bar)
         for (v in order) {
-            val height = when {
-                v === bar -> (56 * density).toInt()
-                v === tabRow -> tabHeight
-                else -> ViewGroup.LayoutParams.WRAP_CONTENT
-            }
+            val height = if (v === bar) (56 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
-            if (v === banner || v === panel) {
+            if (v !== bar) {
                 if (dockTop) params.topMargin = gap else params.bottomMargin = gap
             }
             root.addView(v, params)
         }
-
-        // The tab touches the bar: it rises from the bar's top edge, or hangs from its bottom
-        // edge when the bar is docked at the top, and points the way the panel will open.
-        val spare = tabHeight - tabVisible
-        val side = (TAB_SIDE_DP * density).toInt()
-        val shape = ctx.getDrawable(if (dockTop) R.drawable.bg_tab_down else R.drawable.bg_tab_up)
-        tab.background = if (dockTop) InsetDrawable(shape, side, 0, side, spare) else InsetDrawable(shape, side, spare, side, 0)
-        val inset = 0
-        tabIcon.layoutParams = (tabIcon.layoutParams as FrameLayout.LayoutParams).apply {
-            gravity = Gravity.CENTER_HORIZONTAL or (if (dockTop) Gravity.TOP else Gravity.BOTTOM)
-            topMargin = if (dockTop) inset else 0
-            bottomMargin = if (dockTop) 0 else inset
-        }
-        tabIcon.rotation = if (dockTop) 180f else 0f
+        // The panel's own arrow points back towards the bar.
         collapse.rotation = if (dockTop) 180f else 0f
     }
 
     /**
      * Lets touches through to the app everywhere in this window except on what is actually
-     * drawn. Without this the window swallows touches on its transparent parts, which with
-     * the tab is a strip across the whole screen. Needs Android 13.
+     * drawn. Without this the window swallows touches on its transparent parts: the margin
+     * around the bar and the gaps between the pieces. Needs Android 13.
      */
     private fun limitTouches() {
         if (Build.VERSION.SDK_INT < 33 || !shown) return
         val region = Region()
         val at = IntArray(2)
-        for (v in listOf(banner, panel, tab, bar)) {
+        for (v in listOf(banner, panel, bar)) {
             if (!v.isShown || v.width == 0) continue
             v.getLocationInWindow(at)
             region.op(at[0], at[1], at[0] + v.width, at[1] + v.height, Region.Op.UNION)
@@ -501,12 +475,5 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
         /** The values the auto-scroll limit can be stepped through. */
         val PAGE_CHOICES = intArrayOf(10, 20, 50, 100, 200, 500)
-
-        /** Height of the lip as drawn, and how far its drawn part is inset from each side of its touch area. */
-        const val TAB_VISIBLE_DP = 14
-        const val TAB_SIDE_DP = 12
-
-        /** Height of the lip's touch area where touches cannot be let through around it. */
-        const val TAB_FALLBACK_DP = 20
     }
 }

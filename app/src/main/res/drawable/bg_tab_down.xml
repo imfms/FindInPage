@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The expand tab when the find bar is docked at the top and it hangs below. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/ink" />
-    <corners android:bottomLeftRadius="9dp" android:bottomRightRadius="9dp" />
-</shape>
