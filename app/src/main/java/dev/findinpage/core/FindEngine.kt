@@ -347,10 +347,15 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     }
 
     fun rows(): List<Row> {
-        val height = snap?.viewport?.height?.takeIf { it > 0f } ?: 1f
+        val height = snap?.viewport?.height?.takeIf { it > 0f }
         val origin = topAt ?: spans.first()?.from ?: 0f
         return list.items.map { m ->
-            val screen = if (m.zone == Zone.SCROLL) max(1, floor((m.top - origin) / height).toInt() + 1) else 0
+            val screen = when {
+                m.zone != Zone.SCROLL -> 0
+                // Nothing scrolls: everything is on the one screen there is.
+                height == null -> 1
+                else -> max(1, floor((m.top - origin) / height).toInt() + 1)
+            }
             Row(m.id, m.before, m.text, m.after, screen, m === cur, m.term)
         }
     }
