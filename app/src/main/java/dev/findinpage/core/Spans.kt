@@ -24,6 +24,9 @@ class Spans {
 
     fun first(): Span? = items.firstOrNull()
 
+    /** Every stretch read so far, in page order. */
+    fun all(): List<Span> = items.map { Span(it.from, it.to) }
+
     /** The one stretch, when everything read so far is contiguous. */
     fun single(): Span? = if (items.size == 1) items[0] else null
 

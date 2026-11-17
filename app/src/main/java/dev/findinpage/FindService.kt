@@ -21,7 +21,9 @@ import dev.findinpage.core.ScrollSpeed
 import dev.findinpage.ui.FindBar
 import dev.findinpage.ui.HandleOverlay
 import dev.findinpage.ui.HighlightOverlay
+import dev.findinpage.ui.MatchMap
 import dev.findinpage.ui.ResultsSheet
+import dev.findinpage.ui.SystemBars
 
 /**
  * The accessibility service that hosts everything floating over other apps: the edge
@@ -40,6 +42,8 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     private var engine: FindEngine? = null
     private var bar: FindBar? = null
     private var marks: HighlightOverlay? = null
+    private var map: MatchMap? = null
+    private var pageMap: FindEngine.PageMap? = null
     private var sheet: ResultsSheet? = null
     private var state: FindEngine.UiState? = null
     private var markCount = 0
@@ -110,10 +114,12 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
             it.speed = prefs.scrollSpeed
         }
         marks = HighlightOverlay(this, wm).also { it.show() }
+        map = MatchMap(this, wm) { id -> engine?.jumpTo(id) }
         bar = FindBar(this, wm, this).also {
             it.setOptions(prefs.options)
             it.setMaxPages(prefs.maxPages)
             it.setSpeed(prefs.scrollSpeed)
+            it.setShowMap(prefs.showMap)
             it.setSelectionEntry(SelectionEntry.isOn(this))
             it.show(typing)
         }
@@ -145,6 +151,9 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         engine = null
         marks?.hide()
         marks = null
+        map?.hide()
+        map = null
+        pageMap = null
         open.hide()
         bar = null
         state = null
@@ -192,7 +201,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     // ------------------------------------------------------------- engine host
 
-    override fun render(state: FindEngine.UiState, marks: List<FindEngine.Mark>) {
+    override fun render(state: FindEngine.UiState, marks: List<FindEngine.Mark>, map: FindEngine.PageMap?) {
         if (BuildConfig.DEBUG && (state != this.state || marks.size != markCount)) {
             Log.d(TAG, "state=$state marks=${marks.size}")
         }
@@ -200,9 +209,33 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         markCount = marks.size
         bar?.render(state)
         this.marks?.set(marks)
+        pageMap = map
+        syncMap()
         val open = sheet
         val e = engine
         if (open != null && open.shown && e != null) open.update(state.query, e.rows(), state.more)
+    }
+
+    /**
+     * Shows the strip beside the page, or not: only when switched on, with something found
+     * on a page that scrolls, and not while typing, when it would sit over the keyboard.
+     * It runs alongside the scrolling area, clear of the bar.
+     */
+    private fun syncMap() {
+        val strip = map ?: return
+        val open = bar
+        val data = pageMap
+        val box = open?.barBox()
+        if (!prefs.showMap || open == null || open.typing || data == null || box == null) {
+            strip.hide()
+            return
+        }
+        val vp = data.viewport
+        val gap = MAP_GAP_DP * resources.displayMetrics.density
+        var top = vp.top
+        var bottom = vp.bottom
+        if (box.centerY > vp.centerY) bottom = minOf(bottom, box.top - gap) else top = maxOf(top, box.bottom + gap)
+        strip.set(data, top, bottom, SystemBars.edges(this, wm).right)
     }
 
     override fun hideMarks() {
@@ -243,6 +276,13 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         prefs.scrollSpeed = speed
         engine?.speed = speed
     }
+
+    override fun onShowMap(on: Boolean) {
+        prefs.showMap = on
+        syncMap()
+    }
+
+    override fun onLayoutChanged() = syncMap()
 
     override fun onSelectionEntry(on: Boolean) {
         SelectionEntry.set(this, on)
@@ -359,6 +399,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         private const val ACTION_DEBUG = "dev.findinpage.DEBUG"
         private const val SHADE_DELAY = 450L
         private const val SELECTION_DELAY = 250L
+        private const val MAP_GAP_DP = 8
 
         /** Longer selections are cut to this many characters. */
         private const val MAX_SELECTED = 200

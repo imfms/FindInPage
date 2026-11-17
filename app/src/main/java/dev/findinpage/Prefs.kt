@@ -41,6 +41,11 @@ class Prefs(context: Context) {
         get() = store.getInt(KEY_MAX_PAGES, DEFAULT_MAX_PAGES)
         set(value) = store.edit().putInt(KEY_MAX_PAGES, value).apply()
 
+    /** Whether the strip beside the page showing where the occurrences are is shown. */
+    var showMap: Boolean
+        get() = store.getBoolean(KEY_SHOW_MAP, true)
+        set(value) = store.edit().putBoolean(KEY_SHOW_MAP, value).apply()
+
     /** How fast auto-scrolling goes. */
     var scrollSpeed: ScrollSpeed
         get() = runCatching { ScrollSpeed.valueOf(store.getString(KEY_SPEED, null) ?: "") }.getOrDefault(ScrollSpeed.NORMAL)
@@ -65,6 +70,7 @@ class Prefs(context: Context) {
         const val KEY_HANDLE = "handle"
         const val KEY_SYSTEM_SHORTCUT = "system_shortcut"
         const val KEY_HANDLE_Y = "handle_y"
+        const val KEY_SHOW_MAP = "show_map"
         const val KEY_SPEED = "scroll_speed"
         const val KEY_MAX_PAGES = "max_pages"
         const val DEFAULT_MAX_PAGES = 100

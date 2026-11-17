@@ -40,7 +40,8 @@ import kotlin.math.min
 class FindEngine(private val service: AccessibilityService, private val host: Host) {
 
     interface Host {
-        fun render(state: UiState, marks: List<Mark>)
+        /** [map] is null when there is nothing to show beside the page (nothing found, or nothing scrolls). */
+        fun render(state: UiState, marks: List<Mark>, map: PageMap?)
 
         /** Take the highlights down at once; the page is about to move under them. */
         fun hideMarks()
@@ -79,6 +80,29 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
     /** [term] is which of the query's words it is, for its colour. */
     class Mark(val box: Box, val current: Boolean, val coarse: Boolean, val term: Int)
+
+    /**
+     * Where the occurrences are in the whole page, for the strip beside it. Positions are
+     * in the page's own coordinates, the ones [Match.top] uses.
+     */
+    class PageMap(
+        /** The part of the screen the page scrolls in. */
+        val viewport: Box,
+        /** The page from top to bottom as far as it is known; an end not known yet is where reading stopped. */
+        val from: Float,
+        val to: Float,
+        val topKnown: Boolean,
+        val bottomKnown: Boolean,
+        /** The stretches read so far; the rest has not been seen. */
+        val read: List<Spans.Span>,
+        /** What is on screen now. */
+        val viewFrom: Float,
+        val viewTo: Float,
+        val ticks: List<Tick>,
+    )
+
+    /** One occurrence on the strip. [zone] says whether [at] means anything (pinned text has no place in the page). */
+    class Tick(val id: Int, val at: Float, val zone: Int, val term: Int, val current: Boolean)
 
     class Row(
         val id: Int,
@@ -672,7 +696,18 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             for (m in visible) for (b in m.screen) marks.add(Mark(b, m === cur, m.coarse, m.term))
             for (h in loose) for (b in h.boxes) marks.add(Mark(b, false, h.coarse, h.term))
         }
-        host.render(state, marks)
+        host.render(state, marks, pageMap(active))
+    }
+
+    private fun pageMap(active: Boolean): PageMap? {
+        val vp = snap?.viewport ?: return null
+        val items = list.items
+        if (!active || items.isEmpty()) return null
+        val read = spans.all()
+        val from = topAt ?: read.firstOrNull()?.from ?: (offset + vp.top)
+        val to = bottomAt ?: read.lastOrNull()?.to ?: (offset + vp.bottom)
+        val ticks = items.map { Tick(it.id, it.top, it.zone, it.term, it === cur) }
+        return PageMap(vp, from, to, topAt != null, bottomAt != null, read, offset + vp.top, offset + vp.bottom, ticks)
     }
 
     private fun trace(message: () -> String) {

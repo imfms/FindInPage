@@ -56,6 +56,12 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
         /** The user switched "页内查找" in other apps' selected-text menus on or off. */
         fun onSelectionEntry(on: Boolean)
+
+        /** The user switched the strip showing where the occurrences are on or off. */
+        fun onShowMap(on: Boolean)
+
+        /** The bar moved, changed size, or the keyboard came or went. */
+        fun onLayoutChanged()
         fun onSubmit()
         fun onNext(wasTyping: Boolean)
         fun onPrev(wasTyping: Boolean)
@@ -82,6 +88,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         ScrollSpeed.NORMAL to root.findViewById<View>(R.id.speed_normal),
         ScrollSpeed.SLOW to root.findViewById<View>(R.id.speed_slow),
     )
+    private val mapRow: View = root.findViewById(R.id.row_map)
+    private val mapSwitch: Switch = root.findViewById(R.id.switch_map)
     private val selectionRow: View = root.findViewById(R.id.row_selection)
     private val selectionSwitch: Switch = root.findViewById(R.id.switch_selection)
     private val optionCase: TextView = root.findViewById(R.id.option_case)
@@ -152,6 +160,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         root.viewTreeObserver.addOnGlobalLayoutListener {
             rememberRest()
             limitTouches()
+            listener.onLayoutChanged()
         }
 
         input.addTextChangedListener(object : TextWatcher {
@@ -187,6 +196,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         showPages()
         for ((value, chip) in speedChips) chip.setOnClickListener { chooseSpeed(value) }
         showSpeed()
+        mapRow.setOnClickListener { mapSwitch.toggle() }
+        mapSwitch.setOnCheckedChangeListener { _, on -> if (!syncing) listener.onShowMap(on) }
         selectionRow.setOnClickListener { selectionSwitch.toggle() }
         selectionSwitch.setOnCheckedChangeListener { _, on -> if (!syncing) listener.onSelectionEntry(on) }
 
@@ -313,6 +324,21 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
     private fun showSpeed() {
         for ((value, chip) in speedChips) chip.isSelected = value == speed
+    }
+
+    /** Shows whether the strip showing where the occurrences are is switched on. */
+    fun setShowMap(on: Boolean) {
+        syncing = true
+        mapSwitch.isChecked = on
+        syncing = false
+    }
+
+    /** Where the bar itself (not the panel or notice around it) is on screen, once it is laid out. */
+    fun barBox(): Box? {
+        if (!shown || bar.width == 0) return null
+        val at = IntArray(2)
+        bar.getLocationOnScreen(at)
+        return Box(at[0].toFloat(), at[1].toFloat(), (at[0] + bar.width).toFloat(), (at[1] + bar.height).toFloat())
     }
 
     /** Shows whether "页内查找" is in other apps' selected-text menus. */

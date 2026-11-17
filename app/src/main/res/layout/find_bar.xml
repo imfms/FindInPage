@@ -226,6 +226,36 @@
                     android:text="@string/section_other" />
 
                 <LinearLayout
+                    android:id="@+id/row_map"
+                    style="@style/PanelRow"
+                    android:background="?android:attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/PanelRowTitle"
+                            android:text="@string/map_title" />
+
+                        <TextView
+                            style="@style/PanelRowHint"
+                            android:text="@string/map_hint" />
+                    </LinearLayout>
+
+                    <Switch
+                        android:id="@+id/switch_map"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:contentDescription="@string/map_title" />
+                </LinearLayout>
+
+                <LinearLayout
                     android:id="@+id/row_selection"
                     style="@style/PanelRow"
                     android:background="?android:attr/selectableItemBackground"
