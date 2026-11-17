@@ -62,7 +62,7 @@
     <string name="main_enable">去开启</string>
     <string name="main_manage">无障碍设置</string>
     <string name="main_handle">显示屏幕边缘把手</string>
-    <string name="main_handle_detail">常驻在屏幕右侧，可上下拖动</string>
+    <string name="main_handle_detail">常驻在屏幕右侧，可上下拖动；不碰它时会变成半透明</string>
     <string name="main_system_button">用系统无障碍快捷方式唤起</string>
     <string name="main_system_button_detail">快捷方式在系统的无障碍设置里选：悬浮按钮，或手势导航下从屏幕底部双指上划</string>
     <string name="main_entries_title">唤起方式</string>
