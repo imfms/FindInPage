@@ -224,14 +224,17 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         return true
     }
 
-    /** The search key: go to the first occurrence, looking further down if this screen has none. */
-    fun submit() {
+    /**
+     * The search key: go to the first occurrence, looking further down if this screen has
+     * none. With [seek] false it only brings the first one on this screen into clear view.
+     */
+    fun submit(seek: Boolean = true) {
         if (complain()) return
         launchOp {
             if (matcher.isBlank) return@launchOp
             keyboardPause()
             val c = cur
-            if (c != null) travelTo(c) else go(1)
+            if (c != null) travelTo(c) else if (seek) go(1)
         }
     }
 

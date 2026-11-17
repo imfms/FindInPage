@@ -158,6 +158,18 @@ class Query private constructor(
         private const val COMPILE_BUDGET_MS = 300L
         private val SPACES = Regex("\\s+")
 
+        /** [text] written so that, read as a regular expression, it matches exactly itself. */
+        fun literal(text: String): String {
+            val out = StringBuilder(text.length + 8)
+            for (c in text) {
+                if (c in REGEX_SPECIAL) out.append('\\')
+                out.append(c)
+            }
+            return out.toString()
+        }
+
+        private const val REGEX_SPECIAL = "\\.+*?()|[]{}^$"
+
         fun parse(text: String, options: Options): Query {
             if (options.regex) {
                 if (text.isEmpty()) return Query(text, options, emptyList(), null, null)

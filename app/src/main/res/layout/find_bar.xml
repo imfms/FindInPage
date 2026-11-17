@@ -25,7 +25,9 @@
         android:textSize="13sp"
         android:visibility="gone" />
 
-    <!-- The advanced panel, opened with the button at the start of the bar. -->
+    <!-- The advanced panel, opened with the button at the start of the bar. When there is not
+         enough room for all of it (landscape, keyboard up) its body scrolls, so that the bar
+         itself always fits. -->
     <LinearLayout
         android:id="@+id/panel"
         android:layout_width="match_parent"
@@ -33,7 +35,6 @@
         android:background="@drawable/bg_bar"
         android:elevation="6dp"
         android:orientation="vertical"
-        android:paddingBottom="10dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -63,111 +64,158 @@
                 android:tint="@color/on_ink" />
         </LinearLayout>
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
-            android:text="@string/section_matching"
-            android:textColor="@color/on_ink_dim"
-            android:textSize="12sp" />
-
-        <HorizontalScrollView
+        <ScrollView
+            android:id="@+id/panel_body"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:clipToPadding="false"
-            android:paddingStart="12dp"
-            android:paddingEnd="6dp"
-            android:scrollbars="none">
+            android:layout_weight="1"
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbarStyle="insideOverlay">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
+                android:orientation="vertical"
+                android:paddingBottom="10dp">
 
                 <TextView
-                    android:id="@+id/option_case"
-                    style="@style/OptionChip"
-                    android:text="@string/option_case" />
+                    style="@style/PanelSection"
+                    android:layout_marginTop="0dp"
+                    android:text="@string/section_matching" />
 
-                <TextView
-                    android:id="@+id/option_loose"
-                    style="@style/OptionChip"
-                    android:text="@string/option_loose" />
-
-                <TextView
-                    android:id="@+id/option_words"
-                    style="@style/OptionChip"
-                    android:text="@string/option_words" />
-
-                <TextView
-                    android:id="@+id/option_regex"
-                    style="@style/OptionChip"
-                    android:text="@string/option_regex" />
-            </LinearLayout>
-        </HorizontalScrollView>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingEnd="12dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/max_pages_title"
-                    android:textColor="@color/on_ink"
-                    android:textSize="14sp" />
+                    android:clipToPadding="false"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="6dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/option_case"
+                            style="@style/OptionChip"
+                            android:text="@string/option_case" />
+
+                        <TextView
+                            android:id="@+id/option_loose"
+                            style="@style/OptionChip"
+                            android:text="@string/option_loose" />
+
+                        <TextView
+                            android:id="@+id/option_words"
+                            style="@style/OptionChip"
+                            android:text="@string/option_words" />
+
+                        <TextView
+                            android:id="@+id/option_regex"
+                            style="@style/OptionChip"
+                            android:text="@string/option_regex" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="12dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/max_pages_title"
+                            android:textColor="@color/on_ink"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/max_pages_hint"
+                            android:textColor="@color/on_ink_dim"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/pages_less"
+                        style="@style/OptionChip"
+                        android:layout_width="44dp"
+                        android:layout_marginEnd="0dp"
+                        android:contentDescription="@string/cd_pages_less"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="0dp"
+                        android:text="−"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:id="@+id/pages_value"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFeatureSettings="tnum"
+                        android:gravity="center"
+                        android:minWidth="68dp"
+                        android:textColor="@color/on_ink"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:id="@+id/pages_more"
+                        style="@style/OptionChip"
+                        android:layout_width="44dp"
+                        android:layout_marginEnd="0dp"
+                        android:contentDescription="@string/cd_pages_more"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="0dp"
+                        android:text="+"
+                        android:textSize="18sp" />
+                </LinearLayout>
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/max_pages_hint"
-                    android:textColor="@color/on_ink_dim"
-                    android:textSize="12sp" />
+                    style="@style/PanelSection"
+                    android:text="@string/section_other" />
+
+                <LinearLayout
+                    android:id="@+id/row_selection"
+                    style="@style/PanelRow"
+                    android:background="?android:attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/PanelRowTitle"
+                            android:text="@string/selection_title" />
+
+                        <TextView
+                            style="@style/PanelRowHint"
+                            android:text="@string/selection_hint" />
+                    </LinearLayout>
+
+                    <Switch
+                        android:id="@+id/switch_selection"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:contentDescription="@string/selection_title" />
+                </LinearLayout>
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/pages_less"
-                style="@style/OptionChip"
-                android:layout_width="44dp"
-                android:layout_marginEnd="0dp"
-                android:contentDescription="@string/cd_pages_less"
-                android:paddingStart="0dp"
-                android:paddingEnd="0dp"
-                android:text="−"
-                android:textSize="18sp" />
-
-            <TextView
-                android:id="@+id/pages_value"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFeatureSettings="tnum"
-                android:gravity="center"
-                android:minWidth="68dp"
-                android:textColor="@color/on_ink"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/pages_more"
-                style="@style/OptionChip"
-                android:layout_width="44dp"
-                android:layout_marginEnd="0dp"
-                android:contentDescription="@string/cd_pages_more"
-                android:paddingStart="0dp"
-                android:paddingEnd="0dp"
-                android:text="+"
-                android:textSize="18sp" />
-        </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
     <LinearLayout

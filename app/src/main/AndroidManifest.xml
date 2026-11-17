@@ -22,6 +22,24 @@
             android:exported="true"
             android:label="@string/demo_title" />
 
+        <!-- "页内查找" in other apps' menus for selected text. Its own empty task affinity keeps
+             it from pulling this app's other screens to the front when an app starts it in
+             a new task; then that app is what is left in front when it finishes. -->
+        <activity
+            android:name=".ProcessTextActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/process_text_label"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".FindService"
             android:exported="true"

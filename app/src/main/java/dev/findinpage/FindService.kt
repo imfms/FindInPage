@@ -96,9 +96,10 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     // ------------------------------------------------------------ open / close
 
-    fun openBar() {
+    /** [typing]: with the keyboard up, ready to type. */
+    fun openBar(typing: Boolean = true) {
         bar?.let {
-            it.setTyping(true)
+            it.setTyping(typing)
             return
         }
         listen(true)
@@ -108,8 +109,27 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         bar = FindBar(this, wm, this).also {
             it.setOptions(prefs.options)
             it.setMaxPages(prefs.maxPages)
-            it.show()
+            it.setSelectionEntry(SelectionEntry.isOn(this))
+            it.show(typing)
         }
+    }
+
+    /**
+     * Text selected in another app, handed over from its selection menu: search for it right
+     * away, without the keyboard. Waits a moment first so that app is back in front.
+     */
+    fun findSelected(text: String) {
+        val wanted = text.trim().take(MAX_SELECTED)
+        main.postDelayed({
+            openBar(typing = wanted.isEmpty())
+            val open = bar ?: return@postDelayed
+            open.setExpanded(false)
+            if (wanted.isEmpty()) return@postDelayed
+            open.setText(wanted, literal = true)
+            // Show where it is on this screen, but do not go looking further: it was just
+            // selected here, so it is on screen unless the app splits it up.
+            engine?.submit(seek = false)
+        }, SELECTION_DELAY)
     }
 
     fun closeBar() {
@@ -212,6 +232,10 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     override fun onMaxPages(pages: Int) {
         prefs.maxPages = pages
         engine?.maxPages = pages
+    }
+
+    override fun onSelectionEntry(on: Boolean) {
+        SelectionEntry.set(this, on)
     }
 
     override fun onSubmit() {
@@ -321,6 +345,10 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         private const val TAG = "FindInPage"
         private const val ACTION_DEBUG = "dev.findinpage.DEBUG"
         private const val SHADE_DELAY = 450L
+        private const val SELECTION_DELAY = 250L
+
+        /** Longer selections are cut to this many characters. */
+        private const val MAX_SELECTED = 200
 
         /** The running service, or null when it is not enabled in the system settings. */
         var instance: FindService? = null

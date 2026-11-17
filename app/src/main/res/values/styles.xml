@@ -38,4 +38,40 @@
         <item name="android:textColor">@color/option_text</item>
         <item name="android:textSize">14sp</item>
     </style>
+
+    <!-- A section heading inside the advanced panel. -->
+    <style name="PanelSection">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">16dp</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:textColor">@color/on_ink_dim</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <!-- One setting inside the advanced panel: title and hint on the left, control on the right. -->
+    <style name="PanelRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">12dp</item>
+    </style>
+
+    <style name="PanelRowTitle">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/on_ink</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <style name="PanelRowHint">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:lineSpacingMultiplier">1.1</item>
+        <item name="android:textColor">@color/on_ink_dim</item>
+        <item name="android:textSize">12sp</item>
+    </style>
 </resources>

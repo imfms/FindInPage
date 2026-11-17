@@ -21,11 +21,13 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 import dev.findinpage.R
 import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
 import dev.findinpage.core.Options
+import dev.findinpage.core.Query
 
 /**
  * The floating find bar: advanced button, text field, counter, previous / next / close.
@@ -47,6 +49,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
         /** The user changed how many screens auto-scrolling may go through. */
         fun onMaxPages(pages: Int)
+
+        /** The user switched "页内查找" in other apps' selected-text menus on or off. */
+        fun onSelectionEntry(on: Boolean)
         fun onSubmit()
         fun onNext(wasTyping: Boolean)
         fun onPrev(wasTyping: Boolean)
@@ -68,6 +73,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private val pagesLess: View = root.findViewById(R.id.pages_less)
     private val pagesMore: View = root.findViewById(R.id.pages_more)
     private val pagesValue: TextView = root.findViewById(R.id.pages_value)
+    private val selectionRow: View = root.findViewById(R.id.row_selection)
+    private val selectionSwitch: Switch = root.findViewById(R.id.switch_selection)
     private val optionCase: TextView = root.findViewById(R.id.option_case)
     private val optionLoose: TextView = root.findViewById(R.id.option_loose)
     private val optionWords: TextView = root.findViewById(R.id.option_words)
@@ -104,6 +111,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private var options = Options()
     private var maxPages = PAGE_CHOICES[PAGE_CHOICES.size / 2]
     private var expanded = false
+
+    /** Set while a switch is being made to show a value, so that does not count as the user flipping it. */
+    private var syncing = false
 
     /** Where the bar rests on screen when docked at the bottom / top and the keyboard is closed. */
     private var restBottom: Box? = null
@@ -165,6 +175,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         pagesLess.setOnClickListener { stepPages(-1) }
         pagesMore.setOnClickListener { stepPages(1) }
         showPages()
+        selectionRow.setOnClickListener { selectionSwitch.toggle() }
+        selectionSwitch.setOnCheckedChangeListener { _, on -> if (!syncing) listener.onSelectionEntry(on) }
 
         // Nothing typed yet: there is nowhere to step to.
         prev.alpha = INACTIVE_ALPHA
@@ -196,11 +208,12 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         stop.setOnClickListener { listener.onStop() }
     }
 
-    fun show() {
+    /** [typing]: open with the keyboard up, ready to type. */
+    fun show(typing: Boolean = true) {
         if (shown) return
         arrange()
         shown = wm.addSafely(root, lp)
-        if (shown) setTyping(true)
+        if (shown && typing) setTyping(true)
     }
 
     fun hide() {
@@ -270,8 +283,20 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         pagesMore.alpha = if (at < PAGE_CHOICES.size - 1) 1f else INACTIVE_ALPHA
     }
 
-    fun setText(value: String) {
-        input.setText(value)
+    /** Shows whether "页内查找" is in other apps' selected-text menus. */
+    fun setSelectionEntry(on: Boolean) {
+        syncing = true
+        selectionSwitch.isChecked = on
+        syncing = false
+    }
+
+    /**
+     * Puts [value] in the text field, which searches for it. [literal]: it is text to be
+     * found as it is (selected in another app), so with regular expressions switched on its
+     * special characters are escaped rather than read as a pattern.
+     */
+    fun setText(value: String, literal: Boolean = false) {
+        input.setText(if (literal && options.regex) Query.literal(value) else value)
         input.setSelection(input.text.length)
     }
 
@@ -404,6 +429,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         for (v in order) {
             val height = if (v === bar) (56 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
+            // Short of room, the panel gives way (its body scrolls) so the bar always fits.
+            if (v === panel) params.weight = 1f
             if (v !== bar) {
                 if (dockTop) params.topMargin = gap else params.bottomMargin = gap
             }

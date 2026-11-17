@@ -142,6 +142,16 @@ class QueryTest {
     }
 
     @Test
+    fun literalTextReadAsAPatternMatchesOnlyItself() {
+        val raw = "(1)+2.5 [a] *b* ^x$ a|b {3} \\d"
+        val escaped = Query.literal(raw)
+        assertNull(Query.parse(escaped, Options(regex = true)).problem)
+        assertEquals(listOf(raw), spans("前 " + raw + " 后 (1)2x5", escaped, Options(regex = true)))
+        // Text with nothing special in it is left as it is.
+        assertEquals("退款 发票", Query.literal("退款 发票"))
+    }
+
+    @Test
     fun sameQueryIsRecognised() {
         val a = Query.parse("退款", Options())
         assertTrue(a.sameAs(Query.parse("退款", Options())))
