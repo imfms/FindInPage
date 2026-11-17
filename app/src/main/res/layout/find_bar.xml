@@ -118,10 +118,50 @@
                     </LinearLayout>
                 </HorizontalScrollView>
 
+                <TextView
+                    style="@style/PanelSection"
+                    android:text="@string/section_scrolling" />
+
+                <LinearLayout style="@style/PanelRow">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/PanelRowTitle"
+                            android:text="@string/speed_title" />
+
+                        <TextView
+                            style="@style/PanelRowHint"
+                            android:text="@string/speed_hint" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/speed_fast"
+                        style="@style/OptionChip"
+                        android:minWidth="48dp"
+                        android:text="@string/speed_fast" />
+
+                    <TextView
+                        android:id="@+id/speed_normal"
+                        style="@style/OptionChip"
+                        android:minWidth="48dp"
+                        android:text="@string/speed_normal" />
+
+                    <TextView
+                        android:id="@+id/speed_slow"
+                        style="@style/OptionChip"
+                        android:layout_marginEnd="0dp"
+                        android:minWidth="48dp"
+                        android:text="@string/speed_slow" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="16dp"

@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityEvent
 import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
 import dev.findinpage.core.Options
+import dev.findinpage.core.ScrollSpeed
 import dev.findinpage.ui.FindBar
 import dev.findinpage.ui.HandleOverlay
 import dev.findinpage.ui.HighlightOverlay
@@ -104,11 +105,15 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         }
         listen(true)
         handle?.hide()
-        engine = FindEngine(this, this).also { it.maxPages = prefs.maxPages }
+        engine = FindEngine(this, this).also {
+            it.maxPages = prefs.maxPages
+            it.speed = prefs.scrollSpeed
+        }
         marks = HighlightOverlay(this, wm).also { it.show() }
         bar = FindBar(this, wm, this).also {
             it.setOptions(prefs.options)
             it.setMaxPages(prefs.maxPages)
+            it.setSpeed(prefs.scrollSpeed)
             it.setSelectionEntry(SelectionEntry.isOn(this))
             it.show(typing)
         }
@@ -234,6 +239,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         engine?.maxPages = pages
     }
 
+    override fun onSpeed(speed: ScrollSpeed) {
+        prefs.scrollSpeed = speed
+        engine?.speed = speed
+    }
+
     override fun onSelectionEntry(on: Boolean) {
         SelectionEntry.set(this, on)
     }
@@ -311,6 +321,9 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
                         byUser = true,
                     )
                     "panel" -> bar?.setExpanded(intent.getBooleanExtra("open", true))
+                    // --es v fast | normal | slow
+                    "speed" -> runCatching { ScrollSpeed.valueOf((intent.getStringExtra("v") ?: "").uppercase()) }
+                        .onSuccess { bar?.chooseSpeed(it) }
                     "submit" -> bar?.submit()
                     "next" -> bar?.let { b ->
                         val was = b.typing

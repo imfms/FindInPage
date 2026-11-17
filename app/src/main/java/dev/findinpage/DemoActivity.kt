@@ -113,7 +113,7 @@ class DemoActivity : Activity() {
     /**
      * A long list whose rows are reused as it scrolls, with many rows reading exactly the same.
      * Like a feed, it loads more rows a moment after its end is reached, as if fetching them
-     * from a server.
+     * from a server; that is what the "slow" scroll speed is for.
      */
     private fun list(): View {
         val rows = ArrayList<String>()

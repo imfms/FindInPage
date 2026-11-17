@@ -29,7 +29,7 @@ class Scroller(private val service: AccessibilityService) {
      * Drags from ([x], [fromY]) to ([x], [toY]), then holds there before lifting so the page
      * stops dead instead of coasting.
      */
-    suspend fun drag(x: Float, fromY: Float, toY: Float): Outcome =
+    suspend fun drag(x: Float, fromY: Float, toY: Float, speed: ScrollSpeed): Outcome =
         // Never abandon a drag half-way: the first stroke leaves the finger down, and only
         // the second one lifts it. Callers check for cancellation once this returns.
         withContext(NonCancellable) {
@@ -37,7 +37,7 @@ class Scroller(private val service: AccessibilityService) {
                 moveTo(x, fromY)
                 lineTo(x, toY)
             }
-            val moving = GestureDescription.StrokeDescription(move, 0, MOVE_MS, true)
+            val moving = GestureDescription.StrokeDescription(move, 0, speed.moveMs, true)
             val first = dispatch(moving)
             if (first != Outcome.COMPLETED) return@withContext first
 
@@ -51,7 +51,7 @@ class Scroller(private val service: AccessibilityService) {
                     lineTo(x, toY)
                 }
             }
-            dispatch(moving.continueStroke(rest, 0, REST_MS, false))
+            dispatch(moving.continueStroke(rest, 0, speed.restMs, false))
         }
 
     private suspend fun dispatch(stroke: GestureDescription.StrokeDescription): Outcome =
@@ -71,15 +71,8 @@ class Scroller(private val service: AccessibilityService) {
             if (!accepted && continuation.isActive) continuation.resume(Outcome.FAILED)
         }
 
-    companion object {
-        const val MOVE_MS = 220L
-
-        /** Longer than the 100 ms window apps measure fling speed over. */
-        const val REST_MS = 140L
-        private const val WOBBLES = 4
-        private const val WOBBLE_PX = 3f
-
-        /** How long a whole drag occupies the touch screen. */
-        const val TOTAL_MS = MOVE_MS + REST_MS
+    private companion object {
+        const val WOBBLES = 4
+        const val WOBBLE_PX = 3f
     }
 }

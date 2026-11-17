@@ -28,6 +28,7 @@ import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
 import dev.findinpage.core.Options
 import dev.findinpage.core.Query
+import dev.findinpage.core.ScrollSpeed
 
 /**
  * The floating find bar: advanced button, text field, counter, previous / next / close.
@@ -49,6 +50,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
         /** The user changed how many screens auto-scrolling may go through. */
         fun onMaxPages(pages: Int)
+
+        /** The user picked how fast auto-scrolling goes. */
+        fun onSpeed(speed: ScrollSpeed)
 
         /** The user switched "页内查找" in other apps' selected-text menus on or off. */
         fun onSelectionEntry(on: Boolean)
@@ -73,6 +77,11 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private val pagesLess: View = root.findViewById(R.id.pages_less)
     private val pagesMore: View = root.findViewById(R.id.pages_more)
     private val pagesValue: TextView = root.findViewById(R.id.pages_value)
+    private val speedChips = mapOf(
+        ScrollSpeed.FAST to root.findViewById<View>(R.id.speed_fast),
+        ScrollSpeed.NORMAL to root.findViewById<View>(R.id.speed_normal),
+        ScrollSpeed.SLOW to root.findViewById<View>(R.id.speed_slow),
+    )
     private val selectionRow: View = root.findViewById(R.id.row_selection)
     private val selectionSwitch: Switch = root.findViewById(R.id.switch_selection)
     private val optionCase: TextView = root.findViewById(R.id.option_case)
@@ -111,6 +120,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private var options = Options()
     private var maxPages = PAGE_CHOICES[PAGE_CHOICES.size / 2]
     private var expanded = false
+    private var speed = ScrollSpeed.NORMAL
 
     /** Set while a switch is being made to show a value, so that does not count as the user flipping it. */
     private var syncing = false
@@ -175,6 +185,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         pagesLess.setOnClickListener { stepPages(-1) }
         pagesMore.setOnClickListener { stepPages(1) }
         showPages()
+        for ((value, chip) in speedChips) chip.setOnClickListener { chooseSpeed(value) }
+        showSpeed()
         selectionRow.setOnClickListener { selectionSwitch.toggle() }
         selectionSwitch.setOnCheckedChangeListener { _, on -> if (!syncing) listener.onSelectionEntry(on) }
 
@@ -257,6 +269,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         expanded = on
         panel.visibility = if (on) View.VISIBLE else View.GONE
         advanced.isSelected = on
+        // A tall panel would otherwise reach up under the status bar.
+        applyInsets()
+        if (shown) wm.updateSafely(root, lp)
     }
 
     /** Sets the auto-scroll limit shown in the panel, to the nearest value it offers. */
@@ -281,6 +296,23 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         pagesLess.alpha = if (at > 0) 1f else INACTIVE_ALPHA
         pagesMore.isEnabled = at < PAGE_CHOICES.size - 1
         pagesMore.alpha = if (at < PAGE_CHOICES.size - 1) 1f else INACTIVE_ALPHA
+    }
+
+    /** Shows the auto-scroll speed. */
+    fun setSpeed(value: ScrollSpeed) {
+        speed = value
+        showSpeed()
+    }
+
+    /** The user picked a speed: show it and pass it on. */
+    fun chooseSpeed(value: ScrollSpeed) {
+        if (value == speed) return
+        setSpeed(value)
+        listener.onSpeed(value)
+    }
+
+    private fun showSpeed() {
+        for ((value, chip) in speedChips) chip.isSelected = value == speed
     }
 
     /** Shows whether "页内查找" is in other apps' selected-text menus. */
@@ -464,7 +496,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private fun applyInsets() {
         val bars = SystemBars.edges(ctx, wm)
         val pad = (12 * density).toInt()
-        root.setPadding(pad + bars.left, pad, pad + bars.right, pad)
+        // Only while the panel is open is the window tall enough to reach the status bar.
+        val clearTop = if (expanded && !dockTop) bars.top else 0
+        root.setPadding(pad + bars.left, pad + clearTop, pad + bars.right, pad)
         if (Build.VERSION.SDK_INT >= 30) {
             lp.fitInsetsTypes = WindowInsets.Type.systemBars() or (if (typing) WindowInsets.Type.ime() else 0)
         }

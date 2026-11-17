@@ -17,7 +17,7 @@
 
 ### 高级功能
 
-查找条最左边是一个滑杆图标的按钮，点它在查找条上方展开“高级”面板；再点一次，或点面板右上角的箭头，收起。开始查找（搜索键、↑ ↓、长按 ↓）时面板会自动收起。面板里有：匹配方式的四个开关、“最多连续翻屏”，以及“其他”里的“选中文字后查找”开关。空间不够时（横屏、键盘弹出）面板内容可以上下滚动，查找条本身始终完整显示。
+查找条最左边是一个滑杆图标的按钮，点它在查找条上方展开“高级”面板；再点一次，或点面板右上角的箭头，收起。开始查找（搜索键、↑ ↓、长按 ↓）时面板会自动收起。面板里有：匹配方式的四个开关；“自动翻屏”里的翻屏速度和最多连续翻屏；“其他”里的“选中文字后查找”开关。空间不够时（横屏、键盘弹出）面板内容可以上下滚动，查找条本身始终完整显示。
 
 **匹配方式。** 四个开关默认全关，上次的选择会记住。只要有一个开着，滑杆图标就是橙色的，面板收起后也看得出当前不是默认匹配。
 
@@ -33,6 +33,14 @@
 正则用的是 RE2 语法：常用写法都支持，但没有反向引用（`\1`）和环视（`(?=…)`）。换来的是匹配时间有保证，不会有写法让它卡死。打开正则后，“忽略空格标点”和“多个词”不起作用，因为正则自己就能表达。正则没写完或写错时，页面上保留上一次的结果，停顿片刻后才提示。
 
 所有匹配都在同一块文字内进行：如果应用把一个词拆成了两个独立的文字块，哪种方式都匹配不到。
+
+**翻屏速度。** 快、标准、慢，默认标准，会记住。
+
+- 快：拖动和等待都更短，适合不会加载新内容的长页面。
+- 慢：每屏多等一会儿再读；到了页面末尾还会再等约 1.5 秒，给信息流、聊天记录这类滑到底才加载更多的页面留时间，免得还没加载出来就判定到底。
+- 标准和快在页面末尾不额外等。加载慢的页面停下后会提示“这一屏没有…”，内容加载出来后再按 ↓ 可以接着找。
+
+网页每屏读取内容本身就要较长时间（演示网页约 0.8 秒，原生页面约 0.15 秒），所以三档在网页上差别不大。
 
 **最多连续翻屏。** 自动翻屏和扫描全页一次最多翻多少屏，可选 10、20、50、100、200、500，默认 100。到了这个数还没找到就停下并提示，再按一次继续。会不断加载新内容的页面没有尽头，所以需要这个上限。
 
@@ -88,6 +96,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd query --es q 退款
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd options --ez words true --ez loose true   # 开关：case / loose / words / regex，没写的算关
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd panel    # 展开高级面板；加 --ez open false 收起
+adb shell am broadcast -a dev.findinpage.DEBUG --es cmd speed --es v slow   # 翻屏速度：fast / normal / slow
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd submit   # 相当于按搜索键
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd next     # 还有 prev / sweep / results / stop / close
 adb shell am broadcast -a dev.findinpage.DEBUG --es cmd dump     # 把当前状态和命中列表写进日志
@@ -95,7 +104,7 @@ adb shell am broadcast -a dev.findinpage.DEBUG --es cmd tree     # 把前台窗�
 adb logcat -s FindInPage
 ```
 
-应用自带三个演示页面（长文、列表、网页），分别对应真实应用里最常见的三种页面结构：
+应用自带三个演示页面（长文、列表、网页），分别对应真实应用里最常见的三种页面结构。其中列表像信息流一样分批加载：先 60 行，滑到底后 1.5 秒再加载 40 行，最多 160 行。
 
 ```sh
 adb shell am start -n dev.findinpage/.DemoActivity --ei page 0   # 0 长文，1 列表，2 网页

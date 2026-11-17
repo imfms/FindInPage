@@ -106,6 +106,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      */
     var maxPages = 100
 
+    /** How fast auto-scrolling goes; the user sets it. */
+    var speed = ScrollSpeed.NORMAL
+
     /** What is being searched for. [query] is its text as typed, for showing back to the user. */
     private var query = ""
     private var matcher = Query.NONE
@@ -304,15 +307,22 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         for (dir in intArrayOf(1, -1)) {
             direction = dir
             publish()
+            // Where the page was last found to still grow, so it is not waited on twice.
+            var grewAt = Float.NaN
             while (!stopped) {
                 val here = hereSpan() ?: break
-                val frontier = (if (dir > 0) here.to.takeUnless { reachesBottom(here) }
-                else here.from.takeUnless { reachesTop(here) }) ?: break
+                val atEnd = if (dir > 0) reachesBottom(here) else reachesTop(here)
+                val frontier = if (dir > 0) here.to else here.from
+                if (atEnd) {
+                    if (frontier == grewAt || stillEnds(dir)) break
+                    grewAt = frontier
+                    continue
+                }
                 if (!approach(dir, frontier)) {
                     stopped = true
                     break
                 }
-                val r = step(dir, Float.MAX_VALUE)
+                val r = step(dir, Float.MAX_VALUE, patient = true)
                 if (epoch != startEpoch || r == Step.CANCELLED || r == Step.FAILED) stopped = true
                 pages++
                 if (pages >= maxPages) stopped = true
@@ -480,8 +490,10 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      * [settled] is false for a read taken while the page was still moving: text read at the
      * start and at the end of such a read is from slightly different moments, so it is used
      * to keep track of the page position and for nothing else.
+     * [stationary]: we left the page alone since the last read, so text that stayed put means
+     * it did not move, even if the app reported scrolling (lists do when rows are added).
      */
-    private fun integrate(result: ScreenReader.Result?, nominal: Float?, settled: Boolean = true) {
+    private fun integrate(result: ScreenReader.Result?, nominal: Float?, settled: Boolean = true, stationary: Boolean = false) {
         val s = result?.snapshot
         val prev = snap
         ready = true
@@ -503,7 +515,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 prev!!.anchors, s.anchors, nominal?.toInt(), pinned,
                 // Lists report scrolling without saying how far, also when rows are merely
                 // added; only a distance actually reported rules out that nothing moved.
-                unscrolled = eventDy == 0 && nominal == null,
+                unscrolled = stationary || (eventDy == 0 && nominal == null),
             )?.toFloat()
             if (dy != null && settled && abs(dy) >= PINNED_MIN_MOVE_DP * density) notePinned(prev.anchors, s.anchors)
             if (dy == null) {
@@ -704,8 +716,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             travelTo(target)
             return
         }
-        val frontier = frontierFrom(from, dir)
+        var frontier = frontierFrom(from, dir)
         trace { "go dir=$dir from=${from?.id} no target, frontier=$frontier offset=$offset top=$topAt bottom=$bottomAt spans=${spans.size}" }
+        // Read to the end already. Unless that is the far side of text pinned beside the
+        // page, the page may yet load more.
+        val pinnedFar = from != null && ((from.zone == Zone.ABOVE && dir < 0) || (from.zone == Zone.BELOW && dir > 0))
+        if (frontier == null && !pinnedFar && !stillEnds(dir)) frontier = frontierFrom(from, dir)
         if (frontier != null) seek(dir, from, frontier) else arriveAtEdge(dir)
     }
 
@@ -810,7 +826,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         var last = if (approach(dir, frontier)) Step.MOVED else Step.FAILED
         trace { "seek approach -> $last" }
         while (last == Step.MOVED && epoch == startEpoch) {
-            last = step(dir, Float.MAX_VALUE)
+            last = step(dir, Float.MAX_VALUE, patient = true)
             trace { "seek step -> $last epoch=${epoch == startEpoch} canForward=${snap?.canForward} canBackward=${snap?.canBackward}" }
             if (epoch != startEpoch || last == Step.CANCELLED || last == Step.FAILED) break
             // If the occurrence we set out from was re-read as a new one, [cur] has followed it.
@@ -932,10 +948,15 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      * Scrolls the page once by about [want] pixels (at most most of a screenful) and reads
      * the result.
      */
-    private suspend fun step(dir: Int, want: Float): Step {
-        val s = snap ?: return Step.FAILED
-        val vp = s.viewport ?: return Step.BLOCKED
-        val says = if (dir > 0) s.canForward else s.canBackward
+    private suspend fun step(dir: Int, want: Float, patient: Boolean = false): Step {
+        var s = snap ?: return Step.FAILED
+        var vp = s.viewport ?: return Step.BLOCKED
+        var says = if (dir > 0) s.canForward else s.canBackward
+        if (says == false && patient && !stillEnds(dir)) {
+            s = snap ?: return Step.FAILED
+            vp = s.viewport ?: return Step.BLOCKED
+            says = if (dir > 0) s.canForward else s.canBackward
+        }
         if (says == false) {
             markEnd(dir, vp)
             return Step.BLOCKED
@@ -971,7 +992,8 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 progressed = true
                 break
             }
-            if (attempt == 0) delay(RETRY_DELAY)
+            // Give a page that loads more at its end the chance to do so.
+            if (attempt == 0) delay(speed.endWaitMs)
         }
 
         if (!progressed && !touched && says == true) {
@@ -1027,9 +1049,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 host.hideMarks()
                 eventDy = 0
                 scrollSeen = false
-                gestureUntil = SystemClock.uptimeMillis() + Scroller.TOTAL_MS + GESTURE_GRACE
+                gestureUntil = SystemClock.uptimeMillis() + speed.gestureMs + GESTURE_GRACE
                 touchesThisDrag = 0
-                val result = scroller.drag(vp.centerX, fromY, toY)
+                val result = scroller.drag(vp.centerX, fromY, toY, speed)
                 if (result != Scroller.Outcome.FAILED) {
                     settle()
                     integrate(read(fresh = true), if (result == Scroller.Outcome.COMPLETED) dir * distance else null)
@@ -1055,6 +1077,26 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         }
     }
 
+    /**
+     * The page seems to end this way. Feeds and chats load more once their end is reached,
+     * so at a speed that waits for that ([ScrollSpeed.loadWaitMs]), give the page a moment
+     * and look again. True if it still ends; false if it now says it can go further, in
+     * which case where it was thought to end is forgotten.
+     */
+    private suspend fun stillEnds(dir: Int): Boolean {
+        val wait = speed.loadWaitMs
+        if (wait <= 0L || snap?.viewport == null) return true
+        delay(wait)
+        integrate(read(fresh = true), null, stationary = true)
+        val says = snap?.let { if (dir > 0) it.canForward else it.canBackward }
+        // Only a page that says so for itself has grown; one that does not say was found to
+        // end by trying, and trying again is up to the caller.
+        if (says != true) return true
+        if (dir > 0) bottomAt = null else topAt = null
+        publish()
+        return false
+    }
+
     /** The page would not go further this way: this is where it ends. */
     private fun markEnd(dir: Int, vp: Box) {
         if (dir > 0) {
@@ -1068,9 +1110,10 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
     /** Waits for the page to come to rest after a scroll. */
     private suspend fun settle() {
-        delay(SETTLE_MIN)
-        val deadline = SystemClock.uptimeMillis() + SETTLE_MAX
-        while (SystemClock.uptimeMillis() < deadline && SystemClock.uptimeMillis() - lastScrollAt < SETTLE_QUIET) delay(30)
+        val pace = speed
+        delay(pace.settleMinMs)
+        val deadline = SystemClock.uptimeMillis() + pace.settleMaxMs
+        while (SystemClock.uptimeMillis() < deadline && SystemClock.uptimeMillis() - lastScrollAt < pace.settleQuietMs) delay(30)
     }
 
     /** If a scroll from an interrupted operation is still under way, let it finish and be read first. */
@@ -1125,16 +1168,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         private const val CONTENT_DELAY = 140L
         private const val AFTER_OP_DELAY = 220L
         private const val OVERLAY_DELAY = 150L
-        private const val RETRY_DELAY = 150L
         private const val MOVING_WINDOW = 130L
         private const val MOVING_PAUSE = 70L
         private const val DETAIL_PAUSE = 180L
         private const val IDLE_PAUSE = 350L
         private const val MAX_DETAIL_RETRIES = 3
 
-        private const val SETTLE_MIN = 100L
-        private const val SETTLE_QUIET = 90L
-        private const val SETTLE_MAX = 700L
         private const val GESTURE_GRACE = 80L
 
         /** Share of the scrolling area's height covered per auto-scroll step; the rest overlaps. */
