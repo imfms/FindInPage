@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.AbsListView
 import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -109,13 +110,47 @@ class DemoActivity : Activity() {
         return scroll
     }
 
-    /** A long list whose rows are reused as it scrolls, with many rows reading exactly the same. */
+    /**
+     * A long list whose rows are reused as it scrolls, with many rows reading exactly the same.
+     * Like a feed, it loads more rows a moment after its end is reached, as if fetching them
+     * from a server.
+     */
     private fun list(): View {
-        val rows = (1..160).map { n -> "订单 #${1000 + n}　${DemoContent.orderStatus(n)}" }
+        val rows = ArrayList<String>()
+        fun addRows(count: Int) {
+            val from = rows.size + 1
+            for (n in from until from + count) rows.add("订单 #${1000 + n}　${DemoContent.orderStatus(n)}")
+        }
+        addRows(LIST_FIRST)
+
         val list = ListView(this)
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        val footer = TextView(this)
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        footer.setPadding(pad, pad, pad, pad)
+        footer.gravity = Gravity.CENTER
+        footer.setTextColor(getColor(R.color.page_text_dim))
+        footer.setText(R.string.demo_loading)
+        list.addFooterView(footer, null, false)
+        list.adapter = adapter
         list.clipToPadding = false
         list.setPadding(0, 0, 0, (120 * resources.displayMetrics.density).toInt())
+
+        var loading = false
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, state: Int) {}
+
+            override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                if (loading || rows.size >= LIST_MAX || first + visible < total) return
+                loading = true
+                view.postDelayed({
+                    addRows(minOf(LIST_PAGE, LIST_MAX - rows.size))
+                    adapter.notifyDataSetChanged()
+                    if (rows.size >= LIST_MAX) footer.setText(R.string.demo_no_more)
+                    loading = false
+                }, LIST_LOAD_MS)
+            }
+        })
         return list
     }
 
@@ -129,5 +164,10 @@ class DemoActivity : Activity() {
     companion object {
         /** Which page to open on: 0 long text, 1 list, 2 web. */
         const val EXTRA_PAGE = "page"
+
+        private const val LIST_FIRST = 60
+        private const val LIST_PAGE = 40
+        private const val LIST_MAX = 160
+        private const val LIST_LOAD_MS = 1500L
     }
 }

@@ -139,6 +139,14 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     private var topAt: Float? = null
     private var bottomAt: Float? = null
 
+    /**
+     * Whether [topAt] / [bottomAt] is where the page itself said it could go no further, as
+     * opposed to where a drag got nowhere. Only then does the page later saying it can go on,
+     * from that same place, mean it has grown (a feed that loaded more).
+     */
+    private var topClaimed = false
+    private var bottomClaimed = false
+
     /** [offset] was carried through reads taken while the page was moving and may be a little off. */
     private var drifted = false
 
@@ -491,7 +499,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         var reset = prev == null || prev.windowId != s.windowId || (prev.viewport == null) != (s.viewport == null)
         var exact = true
         if (!reset) {
-            var dy = Shift.measure(prev!!.anchors, s.anchors, nominal?.toInt(), pinned)?.toFloat()
+            var dy = Shift.measure(
+                prev!!.anchors, s.anchors, nominal?.toInt(), pinned,
+                // Lists report scrolling without saying how far, also when rows are merely
+                // added; only a distance actually reported rules out that nothing moved.
+                unscrolled = eventDy == 0 && nominal == null,
+            )?.toFloat()
             if (dy != null && settled && abs(dy) >= PINNED_MIN_MOVE_DP * density) notePinned(prev.anchors, s.anchors)
             if (dy == null) {
                 // The text on screen cannot tell us: typically no text is on both reads.
@@ -540,13 +553,22 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             val t = offset + vp.top
             val b = offset + vp.bottom
             spans.add(t, b)
-            // Being past where the page was thought to end means it has grown since.
-            // (What the page says about being able to scroll is not used for this: some
-            // pages, web pages among them, go on saying yes at the very end.)
+            // Being past where the page was thought to end means it has grown since. So does
+            // the page saying it goes on from an end it had itself said was the end. (An end
+            // found by a drag getting nowhere is not given up that way: web pages, among
+            // others, go on saying they can scroll at the very end.)
             if (topAt?.let { t < it - EDGE } == true) topAt = null
             if (bottomAt?.let { b > it + EDGE } == true) bottomAt = null
-            if (s.canBackward == false) topAt = t
-            if (s.canForward == false) bottomAt = b
+            if (topClaimed && s.canBackward == true && topAt?.let { t <= it + EDGE } == true) topAt = null
+            if (bottomClaimed && s.canForward == true && bottomAt?.let { b >= it - EDGE } == true) bottomAt = null
+            if (s.canBackward == false) {
+                topAt = t
+                topClaimed = true
+            }
+            if (s.canForward == false) {
+                bottomAt = b
+                bottomClaimed = true
+            }
         }
 
         val hits = if (vp == null || pinned.isEmpty()) s.hits
@@ -599,6 +621,8 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         drifted = false
         topAt = null
         bottomAt = null
+        topClaimed = false
+        bottomClaimed = false
         epoch++
     }
 
@@ -1033,7 +1057,13 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
     /** The page would not go further this way: this is where it ends. */
     private fun markEnd(dir: Int, vp: Box) {
-        if (dir > 0) bottomAt = offset + vp.bottom else topAt = offset + vp.top
+        if (dir > 0) {
+            bottomAt = offset + vp.bottom
+            bottomClaimed = false
+        } else {
+            topAt = offset + vp.top
+            topClaimed = false
+        }
     }
 
     /** Waits for the page to come to rest after a scroll. */

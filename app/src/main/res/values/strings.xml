@@ -79,4 +79,6 @@
     <string name="demo_long">长文</string>
     <string name="demo_list">列表</string>
     <string name="demo_web">网页</string>
+    <string name="demo_loading">正在加载更多…</string>
+    <string name="demo_no_more">没有更多了</string>
 </resources>

@@ -66,8 +66,17 @@ object Shift {
      *
      * [expected] is how far we ourselves just dragged the page, when we did. A distance
      * supported by a single piece of text is only believed if it roughly agrees with that.
+     *
+     * [unscrolled]: nothing reported scrolling in between. Then text that stayed put means
+     * the page did not move, however much else changed (a feed adding rows in place).
      */
-    fun measure(prev: List<Anchor>, cur: List<Anchor>, expected: Int? = null, ignore: Set<Long> = emptySet()): Int? {
+    fun measure(
+        prev: List<Anchor>,
+        cur: List<Anchor>,
+        expected: Int? = null,
+        ignore: Set<Long> = emptySet(),
+        unscrolled: Boolean = false,
+    ): Int? {
         if (prev.isEmpty() || cur.isEmpty()) return null
 
         val prevUnique = HashMap<Long, Anchor?>(prev.size * 2)
@@ -117,11 +126,16 @@ object Shift {
         }
 
         val changed = appeared + gone
-        val plausible = expected == null || abs(moved - expected) <= max(EXPECTED_SLACK, abs(expected) / 2)
+        val ours = expected != null
+        val plausible = !ours || abs(moved - expected!!) <= max(EXPECTED_SLACK, abs(expected) / 2)
         return when {
-            movedVotes >= 2 -> moved
-            movedVotes == 1 && plausible && (still == 0 || changed > 0) -> moved
-            movedVotes == 0 && still > 0 && changed * 4 <= still -> 0
+            // After a drag of ours, text that moved is the page; what stayed is pinned to it.
+            // Otherwise the page moved only if most of the text moved with it: a feed adding
+            // rows in place shifts its footer and little else.
+            movedVotes >= 2 && (ours || movedVotes >= still) -> moved
+            movedVotes == 1 && plausible && (still == 0 || (changed > 0 && (ours || still < 2))) -> moved
+            movedVotes == 0 && still > 0 && (changed * 4 <= still || unscrolled) -> 0
+            !ours && unscrolled && still > movedVotes -> 0
             else -> null
         }
     }

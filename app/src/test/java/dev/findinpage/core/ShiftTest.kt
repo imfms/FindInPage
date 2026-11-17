@@ -119,6 +119,41 @@ class ShiftTest {
     }
 
     @Test
+    fun contentGrowingInPlaceIsNotAMoveWhenNothingScrolled() {
+        // The last rows of a feed stay put while new rows and a moved footer replace what
+        // was below them: much changed, nothing moved.
+        val before = (0 until 6).map { Anchor(100L + it, 200 + it * 100, 260 + it * 100, false, false) } +
+            listOf(Anchor(900L, 820, 880, false, false))
+        val after = (0 until 6).map { Anchor(100L + it, 200 + it * 100, 260 + it * 100, false, false) } +
+            (0 until 4).map { Anchor(200L + it, 800 + it * 100, 860 + it * 100, false, it == 3) }
+        assertNull(Shift.measure(before, after))
+        assertEquals(0, Shift.measure(before, after, unscrolled = true))
+        // It never overrides text that did move.
+        val moved = after.map { Anchor(it.key, it.top - 300, it.bottom - 300, it.clipTop, it.clipBottom) }
+        assertEquals(300, Shift.measure(before, moved, unscrolled = true))
+    }
+
+    @Test
+    fun aFooterPushedDownByNewRowsIsNotThePageMoving() {
+        // Rows stay put; the footer, fully in view both times, moves down by 300px.
+        val rows = (0 until 6).map { Anchor(100L + it, 200 + it * 100, 260 + it * 100, false, false) }
+        val before = rows + Anchor(900L, 820, 860, false, false)
+        val after = rows + (0 until 3).map { Anchor(200L + it, 800 + it * 100, 860 + it * 100, false, false) } +
+            Anchor(900L, 1120, 1160, false, false)
+        assertEquals(0, Shift.measure(before, after, unscrolled = true))
+        assertNull(Shift.measure(before, after))
+    }
+
+    @Test
+    fun afterOurDragMovedTextWinsOverPinnedText() {
+        // Three pinned bits stay put while two overlapping rows moved as far as we dragged.
+        val pinned = (0 until 3).map { Anchor(700L + it, 110 + it * 40, 140 + it * 40, false, false) }
+        val before = pinned + listOf(Anchor(1L, 800, 860, false, false), Anchor(2L, 900, 960, false, false))
+        val after = pinned + listOf(Anchor(1L, 500, 560, false, false), Anchor(2L, 600, 660, false, false))
+        assertEquals(300, Shift.measure(before, after, expected = 300))
+    }
+
+    @Test
     fun repeatedRowsDoNotVote() {
         // A list whose rows all read the same: nothing can be paired, so nothing is claimed.
         fun rows(scroll: Int) = (0 until 40).mapNotNull { block(5L, 100 + it * 100 - scroll) }
