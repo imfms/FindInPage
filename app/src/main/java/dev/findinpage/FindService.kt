@@ -3,17 +3,22 @@ package dev.findinpage
 import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import dev.findinpage.core.Box
 import dev.findinpage.core.FindEngine
 import dev.findinpage.core.Options
@@ -47,6 +52,12 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     private var sheet: ResultsSheet? = null
     private var state: FindEngine.UiState? = null
     private var markCount = 0
+
+    /** When a touch last landed outside the bar, in the app. */
+    private var lastOutsideTouchAt = 0L
+
+    /** While focus is with the app: whether its keyboard has shown up since. */
+    private var appKeyboardSeen = false
     private var debugCommands: BroadcastReceiver? = null
 
     override fun onServiceConnected() {
@@ -68,6 +79,34 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         engine?.onEvent(event)
+        val open = bar ?: return
+        if (event.packageName == packageName) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                // The user just tapped a text field in the app: let them type there.
+                if (SystemClock.uptimeMillis() - lastOutsideTouchAt > TAP_TO_FIELD_MS) return
+                val field = event.source ?: return
+                if (!field.isEditable || !open.yieldFocus()) return
+                appKeyboardSeen = false
+                // The tap that focused the field came while the app had no keyboard focus, so
+                // its keyboard did not come up. Tap it once more now that it has.
+                val at = Rect().also { field.getBoundsInScreen(it) }
+                main.postDelayed({ tap(at.exactCenterX(), at.exactCenterY()) }, RETAP_DELAY)
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                if (!open.yielded) return
+                // Once the app's keyboard has come and gone, the user is done typing there.
+                val keyboard = runCatching { windows }.getOrDefault(emptyList())
+                    .any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                if (keyboard) appKeyboardSeen = true else if (appKeyboardSeen) open.reclaimFocus()
+            }
+        }
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, TAP_MS)).build()
+        runCatching { dispatchGesture(gesture, null, null) }
     }
 
     override fun onInterrupt() {}
@@ -190,6 +229,8 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         val info = serviceInfo ?: return
         info.eventTypes = if (on) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                AccessibilityEvent.TYPE_VIEW_CLICKED or
+                AccessibilityEvent.TYPE_VIEW_FOCUSED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED
@@ -313,7 +354,20 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     override fun onCounter() = showResults()
 
     override fun onOutsideTouch() {
+        lastOutsideTouchAt = SystemClock.uptimeMillis()
         engine?.onOutsideTouch()
+    }
+
+    /** Back, while the bar has focus and is not typing: close one thing, the bar itself last. */
+    override fun onBack() {
+        val open = bar ?: return
+        val list = sheet
+        when {
+            list != null && list.shown -> list.hide()
+            open.isExpanded -> open.setExpanded(false)
+            engine?.isWorking == true -> engine?.stop()
+            else -> closeBar()
+        }
     }
 
     // ------------------------------------------------------------ results list
@@ -400,6 +454,11 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         private const val SHADE_DELAY = 450L
         private const val SELECTION_DELAY = 250L
         private const val MAP_GAP_DP = 8
+
+        /** A text field focused this soon after a touch in the app was tapped by the user. */
+        private const val TAP_TO_FIELD_MS = 1500L
+        private const val RETAP_DELAY = 150L
+        private const val TAP_MS = 40L
 
         /** Longer selections are cut to this many characters. */
         private const val MAX_SELECTED = 200

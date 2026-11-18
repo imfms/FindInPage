@@ -35,8 +35,10 @@ import dev.findinpage.core.ScrollSpeed
  * The advanced panel (matching options and settings) opens above it, and above that sits
  * a one-line notice when there is something to say.
  *
- * It is its own window on top of the app. The window only takes keyboard focus while the
- * user is typing; otherwise keys and the back gesture keep going to the app underneath.
+ * It is its own window on top of the app, and holds keyboard focus while it is open, so that
+ * back comes to it (and closes, one at a time, what it has open). Touches outside it still go
+ * to the app. When the user taps a text field in the app, the bar hands focus to the app so
+ * they can type there; it takes focus back when that keyboard closes or the bar is touched.
  */
 @SuppressLint("ClickableViewAccessibility", "InflateParams")
 class FindBar(service: Context, private val wm: WindowManager, private val listener: Listener) {
@@ -68,6 +70,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
 
         /** Read the whole page and show everything found. */
         fun onScanAll(wasTyping: Boolean)
+
+        /** Back was pressed while not typing: close whatever is open, the bar itself last. */
+        fun onBack()
         fun onStop()
         fun onClose()
         fun onCounter()
@@ -118,7 +123,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
         PixelFormat.TRANSLUCENT,
     )
 
@@ -141,6 +146,13 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     var typing = false
         private set
 
+    /** True while the bar has handed keyboard focus to the app (the user is typing there). */
+    var yielded = false
+        private set
+
+    /** Just took focus back: briefly a window the keyboard could serve, so the app's keyboard goes. */
+    private var clearingKeyboard = false
+
     init {
         lp.gravity = Gravity.BOTTOM
         lp.title = "FindInPage"
@@ -148,11 +160,11 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         applyInsets()
 
         root.onBack = {
-            if (typing) {
-                setTyping(false)
-                true
-            } else false
+            if (typing) setTyping(false) else listener.onBack()
+            true
         }
+        // Touching the bar means the user is back with it.
+        root.onTouchDown = { reclaimFocus() }
         root.setOnTouchListener { _, e ->
             if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) listener.onOutsideTouch()
             false
@@ -235,6 +247,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     fun show(typing: Boolean = true) {
         if (shown) return
         arrange()
+        applyFocus()
         shown = wm.addSafely(root, lp)
         if (shown && typing) setTyping(true)
     }
@@ -273,6 +286,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
         // With the switches out of sight, the advanced button still says something is switched on.
         icon.setColorFilter(ctx.getColor(if (options.anyOn) R.color.accent else R.color.on_ink_dim))
     }
+
+    val isExpanded: Boolean get() = expanded
 
     /** Opens or closes the advanced panel. */
     fun setExpanded(on: Boolean) {
@@ -369,12 +384,12 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     fun setTyping(on: Boolean) {
         if (!shown || typing == on) return
         typing = on
+        if (on) yielded = false
         if (!on) {
             imm.hideSoftInputFromWindow(root.windowToken, 0)
             input.clearFocus()
         }
-        lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        applyFocus()
         applyInsets()
         wm.updateSafely(root, lp)
         if (on) {
@@ -384,6 +399,52 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
             for (delay in longArrayOf(60, 220, 500)) {
                 root.postDelayed({ if (typing && shown) imm.showSoftInput(input, 0) }, delay)
             }
+        }
+    }
+
+    /**
+     * Hands keyboard focus to the app, so a text field there can be typed into. Returns
+     * false if the bar did not have it to give (it is typing, or already gave it).
+     */
+    fun yieldFocus(): Boolean {
+        if (!shown || typing || yielded) return false
+        yielded = true
+        applyFocus()
+        wm.updateSafely(root, lp)
+        return true
+    }
+
+    /**
+     * Takes keyboard focus back from the app, so back comes to the bar again. If the app's
+     * keyboard is still up, it goes: for a moment the bar is a window the keyboard could
+     * serve, and with nothing in it being typed into, the system puts the keyboard away.
+     */
+    fun reclaimFocus() {
+        if (!shown || !yielded) return
+        yielded = false
+        clearingKeyboard = true
+        applyFocus()
+        wm.updateSafely(root, lp)
+        root.postDelayed({
+            if (!clearingKeyboard) return@postDelayed
+            clearingKeyboard = false
+            applyFocus()
+            if (shown) wm.updateSafely(root, lp)
+        }, KEYBOARD_CLEAR_MS)
+    }
+
+    /**
+     * Holding focus while open, the window takes keys and back. While typing it is also what
+     * the keyboard types into; otherwise it keeps out of the keyboard's way. Having handed
+     * focus to the app, it takes neither.
+     */
+    private fun applyFocus() {
+        if (typing || yielded) clearingKeyboard = false
+        val focus = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        lp.flags = (lp.flags and focus.inv()) or when {
+            yielded -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            typing || clearingKeyboard -> 0
+            else -> WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         }
     }
 
@@ -559,6 +620,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     private companion object {
         /** How faint a control is while it cannot be used. */
         const val INACTIVE_ALPHA = 0.4f
+
+        /** How long, after taking focus back, the app's keyboard is given to go away. */
+        const val KEYBOARD_CLEAR_MS = 400L
 
         /** The values the auto-scroll limit can be stepped through. */
         val PAGE_CHOICES = intArrayOf(10, 20, 50, 100, 200, 500)

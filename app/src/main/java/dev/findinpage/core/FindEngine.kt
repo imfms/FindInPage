@@ -367,6 +367,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         host.showResults()
     }
 
+    /** An operation (auto-scrolling, scanning, going to an occurrence) is under way. */
+    val isWorking: Boolean get() = op != null
+
     fun stop() {
         if (op == null) return
         cancelOp()
