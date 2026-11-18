@@ -153,6 +153,9 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     /** Just took focus back: briefly a window the keyboard could serve, so the app's keyboard goes. */
     private var clearingKeyboard = false
 
+    /** While the system's own screens cover the page: out of sight, see [setCovered]. */
+    private var covered = false
+
     init {
         lp.gravity = Gravity.BOTTOM
         lp.title = "FindInPage"
@@ -382,7 +385,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     }
 
     fun setTyping(on: Boolean) {
-        if (!shown || typing == on) return
+        if (!shown || typing == on || (on && covered)) return
         typing = on
         if (on) yielded = false
         if (!on) {
@@ -407,7 +410,7 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
      * false if the bar did not have it to give (it is typing, or already gave it).
      */
     fun yieldFocus(): Boolean {
-        if (!shown || typing || yielded) return false
+        if (!shown || typing || yielded || covered) return false
         yielded = true
         applyFocus()
         wm.updateSafely(root, lp)
@@ -434,14 +437,30 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
     }
 
     /**
+     * While the system's own screens cover the page (the notification shade, the lock screen),
+     * the bar keeps out of sight and out of the way: nothing shows, touches go through, and
+     * back and the keyboard go to what is in front. Typing stops.
+     */
+    fun setCovered(on: Boolean) {
+        if (!shown || covered == on) return
+        if (on) setTyping(false)
+        covered = on
+        root.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        applyFocus()
+        wm.updateSafely(root, lp)
+    }
+
+    /**
      * Holding focus while open, the window takes keys and back. While typing it is also what
      * the keyboard types into; otherwise it keeps out of the keyboard's way. Having handed
      * focus to the app, it takes neither.
      */
     private fun applyFocus() {
-        if (typing || yielded) clearingKeyboard = false
-        val focus = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        if (typing || yielded || covered) clearingKeyboard = false
+        val focus = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         lp.flags = (lp.flags and focus.inv()) or when {
+            covered -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             yielded -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             typing || clearingKeyboard -> 0
             else -> WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM

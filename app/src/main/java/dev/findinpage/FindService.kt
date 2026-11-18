@@ -53,11 +53,20 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     private var state: FindEngine.UiState? = null
     private var markCount = 0
 
+    /** When the screen was last turned (or otherwise reconfigured). */
+    private var screenChangedAt = 0L
+
     /** When a touch last landed outside the bar, in the app. */
     private var lastOutsideTouchAt = 0L
 
     /** While focus is with the app: whether its keyboard has shown up since. */
     private var appKeyboardSeen = false
+
+    /** App windows that came up while the user typed in the app (suggestion lists); they are not another page. */
+    private val typingWindows = HashSet<Int>()
+
+    /** The system's own screens (the notification shade, the lock screen) are in front of the page. */
+    private var covered = false
     private var debugCommands: BroadcastReceiver? = null
 
     override fun onServiceConnected() {
@@ -84,7 +93,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                 // The user just tapped a text field in the app: let them type there.
-                if (SystemClock.uptimeMillis() - lastOutsideTouchAt > TAP_TO_FIELD_MS) return
+                if (covered || SystemClock.uptimeMillis() - lastOutsideTouchAt > TAP_TO_FIELD_MS) return
                 val field = event.source ?: return
                 if (!field.isEditable || !open.yieldFocus()) return
                 appKeyboardSeen = false
@@ -94,13 +103,87 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
                 main.postDelayed({ tap(at.exactCenterX(), at.exactCenterY()) }, RETAP_DELAY)
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                if (!open.yielded) return
-                // Once the app's keyboard has come and gone, the user is done typing there.
-                val keyboard = runCatching { windows }.getOrDefault(emptyList())
-                    .any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-                if (keyboard) appKeyboardSeen = true else if (appKeyboardSeen) open.reclaimFocus()
+                val all = runCatching { windows }.getOrDefault(emptyList())
+                val typingInApp = open.yielded
+                if (typingInApp) {
+                    // Once the app's keyboard has come and gone, the user is done typing there.
+                    val keyboard = all.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    if (keyboard) appKeyboardSeen = true else if (appKeyboardSeen) open.reclaimFocus()
+                }
+                when (pageState(all, typingInApp)) {
+                    Page.SHOWN -> uncover()
+                    Page.COVERED -> cover()
+                    Page.LEFT -> leave()
+                    null -> {}
+                }
             }
         }
+    }
+
+    /** Where the page being searched is, going by the windows on screen. See [pageState]. */
+    private enum class Page { SHOWN, COVERED, LEFT }
+
+    /**
+     * [Page.SHOWN]: the window being searched is there, with no other app window over it.
+     * [Page.COVERED]: no app window is showing at all: the system's own screens are in front
+     * (the notification shade, the lock screen). [Page.LEFT]: another app window has taken
+     * its place (another screen, another app, the home screen) or come up over it (a dialog,
+     * a menu). Null until something has been read.
+     *
+     * [typingInApp]: the user is typing in the app. Windows that come up then (suggestion
+     * lists under the field) are part of typing, and keep not counting afterwards.
+     */
+    private fun pageState(all: List<AccessibilityWindowInfo>, typingInApp: Boolean = false): Page? {
+        val target = engine?.windowId ?: return null
+        val apps = all.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode }
+        val page = apps.firstOrNull { it.id == target } ?: return if (apps.isEmpty()) Page.COVERED else Page.LEFT
+        if (typingInApp) apps.forEach { if (it.id != target) typingWindows.add(it.id) }
+        val pageBox = Rect().also { page.getBoundsInScreen(it) }
+        val box = Rect()
+        val over = apps.any {
+            it.id != target && it.id !in typingWindows && it.layer > page.layer &&
+                Rect.intersects(box.apply { it.getBoundsInScreen(this) }, pageBox)
+        }
+        return if (over) Page.LEFT else Page.SHOWN
+    }
+
+    /** From the engine: what it reads is not the page it was reading. */
+    override fun pageLeft() {
+        if (bar == null) return
+        if (pageState(runCatching { windows }.getOrDefault(emptyList())) == Page.COVERED) cover() else leave()
+    }
+
+    /** The system's own screens are in front of the page: keep everything, out of sight, until it is back. */
+    private fun cover() {
+        val open = bar ?: return
+        if (covered) return
+        covered = true
+        sheet?.hide()
+        engine?.paused = true
+        marks?.clear()
+        map?.hide()
+        open.setCovered(true)
+    }
+
+    /** The page is in front again: carry on where the search was. */
+    private fun uncover() {
+        if (!covered) return
+        covered = false
+        bar?.setCovered(false)
+        engine?.paused = false
+        syncMap()
+    }
+
+    /** The page being searched has gone: close the bar, as browsers do on leaving a page. */
+    private fun leave() {
+        if (bar == null) return
+        if (SystemClock.uptimeMillis() - screenChangedAt < SCREEN_CHANGE_GRACE_MS) {
+            // Turning the screen rebuilds the app's window. It is the same page: read it.
+            uncover()
+            engine?.refresh(always = true)
+            return
+        }
+        main.post { closeBar() }
     }
 
     private fun tap(x: Float, y: Float) {
@@ -113,6 +196,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        screenChangedAt = SystemClock.uptimeMillis()
         handle?.reposition()
         bar?.onScreenChanged()
         engine?.refresh()
@@ -196,6 +280,8 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         open.hide()
         bar = null
         state = null
+        covered = false
+        typingWindows.clear()
         listen(false)
         syncHandle()
     }
@@ -249,7 +335,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         this.state = state
         markCount = marks.size
         bar?.render(state)
-        this.marks?.set(marks)
+        this.marks?.set(if (covered) emptyList() else marks)
         pageMap = map
         syncMap()
         val open = sheet
@@ -267,7 +353,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         val open = bar
         val data = pageMap
         val box = open?.barBox()
-        if (!prefs.showMap || open == null || open.typing || data == null || box == null) {
+        if (!prefs.showMap || covered || open == null || open.typing || data == null || box == null) {
             strip.hide()
             return
         }
@@ -290,6 +376,7 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
     }
 
     override fun showResults() {
+        if (covered) return
         val e = engine ?: return
         val s = state ?: return
         if (s.query.isBlank()) return
@@ -459,6 +546,9 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
         private const val TAP_TO_FIELD_MS = 1500L
         private const val RETAP_DELAY = 150L
         private const val TAP_MS = 40L
+
+        /** For this long after the screen turns, the app's window being rebuilt does not close the bar. */
+        private const val SCREEN_CHANGE_GRACE_MS = 2500L
 
         /** Longer selections are cut to this many characters. */
         private const val MAX_SELECTED = 200

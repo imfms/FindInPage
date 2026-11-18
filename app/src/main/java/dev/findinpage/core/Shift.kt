@@ -30,6 +30,18 @@ object Shift {
     }
 
     /**
+     * How many pieces of text appear in both reads, wherever they are. [probes]: count the
+     * single characters tracked in long text blocks too.
+     */
+    fun shared(a: List<Anchor>, b: List<Anchor>, probes: Boolean = false): Int {
+        val keys = HashSet<Long>(a.size * 2)
+        for (x in a) if (probes || !x.probe) keys.add(x.key)
+        var n = 0
+        for (y in b) if ((probes || !y.probe) && keys.remove(y.key)) n++
+        return n
+    }
+
+    /**
      * Sorts the text that appears in both reads into what stayed exactly where it was
      * ([still]) and what moved ([moved]). Only meaningful when the page itself moved: then
      * the text that stayed is pinned in place (a sticky header, a fixed bar on a web page).

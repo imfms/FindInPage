@@ -170,8 +170,13 @@ class ScreenReader(private val service: AccessibilityService) {
             // While the find bar has keyboard focus no app window is focused: stay on the last one.
             ?: apps.firstOrNull { it.id == lastWindowId }
             ?: apps.maxByOrNull { it.layer }
+        // Failing that, the window in front, but only if it is an app's: the notification
+        // shade or the lock screen in front of the page is not a page to search.
         val root = window?.root
-            ?: service.rootInActiveWindow?.takeIf { it.packageName != service.packageName }
+            ?: service.rootInActiveWindow?.takeIf {
+                it.packageName != service.packageName &&
+                    (it.window?.type ?: AccessibilityWindowInfo.TYPE_APPLICATION) == AccessibilityWindowInfo.TYPE_APPLICATION
+            }
         if (root != null) lastWindowId = root.windowId
         return root
     }

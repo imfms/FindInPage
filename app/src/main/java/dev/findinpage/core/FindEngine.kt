@@ -46,6 +46,15 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         /** Take the highlights down at once; the page is about to move under them. */
         fun hideMarks()
 
+        /**
+         * The page being searched seems to have gone: there is another window to read, the
+         * part that scrolls was replaced by another one, or there is no app window at all.
+         * Not called for the first read, nor when only scrolling or loading more. The host
+         * either closes the search or, if the system is only covering the page for now,
+         * sets [paused] before returning.
+         */
+        fun pageLeft()
+
         /** Screen area the find bar covers when docked at the top or the bottom, if known. */
         fun obstruction(top: Boolean): Box?
 
@@ -208,6 +217,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
     /** Whether anything in the app reported scrolling since the last read. */
     private var scrollSeen = false
+
+    /** Whether anything in the app reported scrolling some distance since the last read (lists that just appear report none). */
+    private var movedSeen = false
     private var eventDy = 0
     private var lastScrollY = -1
     private var gestureUntil = 0L
@@ -367,6 +379,28 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         host.showResults()
     }
 
+    /** The window being searched, once it has been read. Kept when the query changes. */
+    var windowId: Int? = null
+        private set
+
+    /**
+     * While the system's own screens cover the page (the notification shade, the lock screen):
+     * nothing is read or scrolled, and everything found so far is kept. Once uncovered, the
+     * page is read again and the search carries on from where it was.
+     */
+    var paused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) {
+                // Drags would land on whatever is in front of the page.
+                cancelOp()
+                refreshJob?.cancel()
+            } else {
+                scheduleRefresh(0)
+            }
+        }
+
     /** An operation (auto-scrolling, scanning, going to an occurrence) is under way. */
     val isWorking: Boolean get() = op != null
 
@@ -387,8 +421,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         if (!ours) stop()
     }
 
-    fun refresh() {
-        if (!matcher.isBlank) scheduleRefresh(0)
+    /** Reads the screen again. [always]: also with nothing typed, to keep track of the window. */
+    fun refresh(always: Boolean = false) {
+        if (always || !matcher.isBlank) scheduleRefresh(0)
     }
 
     fun rows(): List<Row> {
@@ -428,6 +463,8 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 lastScrollAt = SystemClock.uptimeMillis()
                 scrollSeen = true
+                // Before Android 9 events do not say how far; take every one as movement.
+                if (Build.VERSION.SDK_INT < 28 || event.scrollDeltaY.let { it != 0 && it != -1 }) movedSeen = true
                 val page = trackScroll(event)
                 if (busy || matcher.isBlank) return
                 if (page) host.hideMarks()
@@ -463,7 +500,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     // ----------------------------------------------------------------- reading
 
     private fun scheduleRefresh(delayMs: Long) {
-        if (busy) return
+        if (busy || paused) return
         if (refreshJob?.isActive == true) {
             refreshAgain = true
             return
@@ -521,12 +558,20 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      * it did not move, even if the app reported scrolling (lists do when rows are added).
      */
     private fun integrate(result: ScreenReader.Result?, nominal: Float?, settled: Boolean = true, stationary: Boolean = false) {
+        // Read just before the page was covered: it is read again once uncovered.
+        if (paused) return
         val s = result?.snapshot
         val prev = snap
         ready = true
         if (s == null) {
+            if (prev != null) {
+                // There was a page and now there is no app window to read.
+                host.pageLeft()
+                if (paused) return
+            }
             unreadable = true
             snap = null
+            windowId = null
             container = null
             visible = emptyList()
             loose = emptyList()
@@ -534,6 +579,11 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             return
         }
         unreadable = false
+        if (prev != null && leftPage(prev, s, result.container, nominal)) {
+            host.pageLeft()
+            if (paused) return
+        }
+        windowId = s.windowId
 
         var reset = prev == null || prev.windowId != s.windowId || (prev.viewport == null) != (s.viewport == null)
         var exact = true
@@ -565,6 +615,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         }
         eventDy = 0
         scrollSeen = false
+        movedSeen = false
         if (reset) startOver()
         if (container != result.container) lastScrollY = -1
         if (s.slow) slow = true
@@ -628,6 +679,30 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             if (cur != null && cur !in list.items) cur = null
         }
         if (cur == null) cur = if (was != null) successorOf(was) else visible.firstOrNull()
+    }
+
+    /**
+     * Whether [now] shows another page than [before] did: another window, or within the same
+     * window the part that scrolls replaced by another one with nothing having scrolled in
+     * between, now showing mostly text that was not there before.
+     *
+     * A page can switch scrolling parts by itself, to an inner one as a bar collapses while
+     * it scrolls, so a new part on its own means nothing; with no scrolling in between and
+     * mostly new text it is another page. Pages of one website can share a menu, so some
+     * text in common is allowed. Mid-fling, web pages now and then report nothing that
+     * scrolls for a moment; that is not a new page either.
+     */
+    private fun leftPage(before: Snapshot, now: Snapshot, newContainer: AccessibilityNodeInfo?, nominal: Float?): Boolean {
+        if (before.windowId != now.windowId) return true
+        if (newContainer == null || container == newContainer) return false
+        if (nominal != null || eventDy != 0 || movedSeen) return false
+        if (before.anchors.size < MIN_TEXT_FOR_PAGE) return false
+        // Text that moved together means the same page scrolled.
+        val dy = Shift.measure(before.anchors, now.anchors, null, pinned, unscrolled = true)
+        if (dy != null && dy != 0) return false
+        // Characters tracked in long text blocks count as well: the same text shown again keeps them.
+        val shared = Shift.shared(before.anchors, now.anchors, probes = true)
+        return shared <= 1 || shared * 3 < now.anchors.size * 2
     }
 
     /** The current occurrence is gone (the app changed its content): carry on from the nearest one. */
@@ -1087,6 +1162,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 host.hideMarks()
                 eventDy = 0
                 scrollSeen = false
+                movedSeen = false
                 gestureUntil = SystemClock.uptimeMillis() + speed.gestureMs + GESTURE_GRACE
                 touchesThisDrag = 0
                 val result = scroller.drag(vp.centerX, fromY, toY, speed)
@@ -1162,6 +1238,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     // --------------------------------------------------------------- operations
 
     private fun launchOp(block: suspend () -> Unit) {
+        if (paused) return
         op?.cancel()
         refreshJob?.cancel()
         busy = true
@@ -1238,6 +1315,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         private const val EDGE = 4f
         private const val STILL = 3f
         private const val PRUNE_LIMIT = 400
+
+        /** A screen with less text than this (still loading, say) is not taken as a page that was left. */
+        private const val MIN_TEXT_FOR_PAGE = 3
 
         private const val MAX_TRAVEL_STEPS = 250
     }

@@ -154,6 +154,19 @@ class ShiftTest {
     }
 
     @Test
+    fun sharedCountsTextOnBothReadsWhereverItIs() {
+        assertEquals(3, Shift.shared(page(0), page(0).take(3)))
+        // Scrolled: the same text, elsewhere.
+        assertTrue(Shift.shared(page(0), page(500)) > 0)
+        // A different page entirely.
+        assertEquals(0, Shift.shared(page(0), (0 until 5).map { Anchor(90_000L + it, 200 + it * 100, 260 + it * 100, false, false) }))
+        // Character probes only count when asked for.
+        val probes = listOf(Anchor(5L, 300, 340, false, false, probe = true))
+        assertEquals(0, Shift.shared(probes, probes))
+        assertEquals(1, Shift.shared(probes, probes, probes = true))
+    }
+
+    @Test
     fun repeatedRowsDoNotVote() {
         // A list whose rows all read the same: nothing can be paired, so nothing is claimed.
         fun rows(scroll: Int) = (0 until 40).mapNotNull { block(5L, 100 + it * 100 - scroll) }
