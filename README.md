@@ -4,6 +4,19 @@
 
 最低支持 Android 8.0（API 26）。
 
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/find.png" width="240" alt="查找时的高亮和查找条"><br>当前一处橙色，其余浅黄；右边细条是整页的命中分布</td>
+    <td align="center" width="33%"><img src="docs/screenshots/words.png" width="240" alt="多个词各用一种颜色"><br>“多个词”：每个词一种颜色</td>
+    <td align="center" width="33%"><img src="docs/screenshots/results.png" width="240" alt="扫描全页后的结果列表"><br>扫描全页后列出所有命中，点一条跳过去</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/panel.png" width="240" alt="高级面板"><br>高级面板：匹配方式、翻屏速度等</td>
+    <td align="center"><img src="docs/screenshots/any-app.png" width="240" alt="在系统设置里查找"><br>任何应用里都能用，比如系统设置</td>
+    <td></td>
+  </tr>
+</table>
+
 ## 怎么用
 
 1. 安装后打开应用，点“去开启”，在系统的无障碍设置里开启“页内查找”。
