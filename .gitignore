@@ -6,3 +6,8 @@ local.properties
 .kotlin/
 captures/
 *.apk
+
+# Signing keys and their passwords: never commit them
+*.jks
+*.keystore
+keystore.properties
