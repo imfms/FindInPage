@@ -63,7 +63,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         fun showResults()
     }
 
-    enum class Notice { NONE, NOT_ON_SCREEN, NOT_FOUND, AT_BOTTOM, AT_TOP, GAVE_UP, UNREADABLE, BAD_PATTERN, TOO_SLOW }
+    enum class Notice {
+        NONE, NOT_ON_SCREEN, NOT_FOUND, AT_BOTTOM, AT_TOP,
+        /** At the bottom (top) with nothing found, but the part of the page above (below) is still unread. */
+        AT_BOTTOM_UNREAD_ABOVE, AT_TOP_UNREAD_BELOW,
+        GAVE_UP, UNREADABLE, BAD_PATTERN, TOO_SLOW,
+    }
 
     enum class Activity { NONE, SEEKING, SWEEPING, TRAVELLING }
 
@@ -182,6 +187,23 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
      */
     private var topClaimed = false
     private var bottomClaimed = false
+
+    /**
+     * How far the page's word that it can go no further up / down can be taken. Most pages
+     * say so truthfully, but some lists (ColorOS's own, for one) never say they can scroll
+     * back up, wherever they are. So that word is only taken once it is borne out: by the
+     * page saying at some point that it can go that way (then its answer changes, so it means
+     * something), or by a drag that way getting nowhere. It is given up for good once the
+     * page says it cannot go on where what lies beyond has already been seen, or a drag goes
+     * where it said it could not.
+     */
+    private enum class Claim { UNTESTED, HOLDS, BROKEN }
+    private var topClaim = Claim.UNTESTED
+    private var bottomClaim = Claim.UNTESTED
+
+    /** Where the page said it ends while its word was still untested; taken as the end once it holds. */
+    private var saidTop: Float? = null
+    private var saidBottom: Float? = null
 
     /** [offset] was carried through reads taken while the page was moving and may be a little off. */
     private var drifted = false
@@ -631,7 +653,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         }
 
         // After estimating or drifting, occurrences that are seen again say where the page really is.
-        if (!reset && (!exact || drifted)) offset += list.realign(s.hits, offset, REALIGN_DP * density)
+        if (!reset && (!exact || drifted)) {
+            offset += list.realign(s.hits, offset, REALIGN_DP * density, wide = s.viewport?.height ?: 0f)
+        }
         drifted = false
 
         val vp = s.viewport
@@ -642,6 +666,9 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         } else {
             val t = offset + vp.top
             val b = offset + vp.bottom
+            val slack = CLAIM_SLACK_DP * density
+            val seenAbove = spans.first()?.let { it.from < t - slack } == true
+            val seenBelow = spans.last()?.let { it.to > b + slack } == true
             spans.add(t, b)
             // Being past where the page was thought to end means it has grown since. So does
             // the page saying it goes on from an end it had itself said was the end. (An end
@@ -651,14 +678,8 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             if (bottomAt?.let { b > it + EDGE } == true) bottomAt = null
             if (topClaimed && s.canBackward == true && topAt?.let { t <= it + EDGE } == true) topAt = null
             if (bottomClaimed && s.canForward == true && bottomAt?.let { b >= it - EDGE } == true) bottomAt = null
-            if (s.canBackward == false) {
-                topAt = t
-                topClaimed = true
-            }
-            if (s.canForward == false) {
-                bottomAt = b
-                bottomClaimed = true
-            }
+            noteClaim(-1, s.canBackward, t, seenAbove)
+            noteClaim(1, s.canForward, b, seenBelow)
         }
 
         val hits = if (vp == null || pinned.isEmpty()) s.hits
@@ -737,6 +758,10 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         bottomAt = null
         topClaimed = false
         bottomClaimed = false
+        topClaim = Claim.UNTESTED
+        bottomClaim = Claim.UNTESTED
+        saidTop = null
+        saidBottom = null
         epoch++
     }
 
@@ -795,6 +820,68 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     // ------------------------------------------------------------ what is read
 
     /** The whole page has been read, top to bottom, with no gaps. */
+    /**
+     * Takes in what the page says about going further [dir] from where it now ends on screen
+     * ([edge]); [seenBeyond]: part of the page beyond that edge has been read before.
+     */
+    private fun noteClaim(dir: Int, says: Boolean?, edge: Float, seenBeyond: Boolean) {
+        val claim = if (dir > 0) bottomClaim else topClaim
+        when {
+            says == null || claim == Claim.BROKEN -> {}
+            says -> if (claim == Claim.UNTESTED) holdClaim(dir)
+            claim == Claim.HOLDS -> setClaimedEnd(dir, edge)
+            // It says nothing lies beyond, but something was seen there.
+            seenBeyond -> breakClaim(dir)
+            dir > 0 -> saidBottom = edge
+            else -> saidTop = edge
+        }
+    }
+
+    /** The page's word on going further [dir] has been borne out: an end it gave meanwhile stands. */
+    private fun holdClaim(dir: Int) {
+        if (dir > 0) {
+            if (bottomClaim != Claim.UNTESTED) return
+            bottomClaim = Claim.HOLDS
+            saidBottom?.let { if (bottomAt == null) setClaimedEnd(1, it) }
+            saidBottom = null
+        } else {
+            if (topClaim != Claim.UNTESTED) return
+            topClaim = Claim.HOLDS
+            saidTop?.let { if (topAt == null) setClaimedEnd(-1, it) }
+            saidTop = null
+        }
+    }
+
+    /** The page's word on going further [dir] has turned out wrong: forget what it said and find the end by trying. */
+    private fun breakClaim(dir: Int) {
+        trace { "page's word on ${if (dir > 0) "the bottom" else "the top"} is wrong" }
+        if (dir > 0) {
+            bottomClaim = Claim.BROKEN
+            saidBottom = null
+            if (bottomClaimed) bottomAt = null
+        } else {
+            topClaim = Claim.BROKEN
+            saidTop = null
+            if (topClaimed) topAt = null
+        }
+    }
+
+    private fun setClaimedEnd(dir: Int, edge: Float) {
+        if (dir > 0) {
+            bottomAt = edge
+            bottomClaimed = true
+        } else {
+            topAt = edge
+            topClaimed = true
+        }
+    }
+
+    /** What the page says about scrolling further [dir], as far as its word goes: an untested "no" counts as not knowing. */
+    private fun says(s: Snapshot, dir: Int): Boolean? {
+        val raw = if (dir > 0) s.canForward else s.canBackward
+        return if (raw == false && (if (dir > 0) bottomClaim else topClaim) != Claim.HOLDS) null else raw
+    }
+
     private fun complete(): Boolean {
         val s = snap ?: return false
         if (s.viewport == null) return true // nothing scrolls: the screen is the page
@@ -910,8 +997,21 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         val items = list.items
         val edge = if (dir > 0) Notice.AT_BOTTOM else Notice.AT_TOP
         if (items.isEmpty()) {
-            notice = Notice.NONE
-            publish()
+            // Nothing so far. If the other side of the page is still unread, say so, and on
+            // the next press carry on looking there.
+            val otherFrontier = if (complete()) null else frontierFrom(null, -dir)
+            if (otherFrontier == null) {
+                notice = Notice.NONE
+                publish()
+                return
+            }
+            val unread = if (dir > 0) Notice.AT_BOTTOM_UNREAD_ABOVE else Notice.AT_TOP_UNREAD_BELOW
+            if (notice != unread) {
+                notice = unread
+                publish()
+                return
+            }
+            seek(-dir, null, otherFrontier)
             return
         }
         if (notice != edge) {
@@ -1064,12 +1164,15 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
     private suspend fun step(dir: Int, want: Float, patient: Boolean = false): Step {
         var s = snap ?: return Step.FAILED
         var vp = s.viewport ?: return Step.BLOCKED
-        var says = if (dir > 0) s.canForward else s.canBackward
+        var says = says(s, dir)
         if (says == false && patient && !stillEnds(dir)) {
             s = snap ?: return Step.FAILED
             vp = s.viewport ?: return Step.BLOCKED
-            says = if (dir > 0) s.canForward else s.canBackward
+            says = says(s, dir)
         }
+        // It says it ends here but that is still to be borne out: the drag will tell.
+        val testing = (if (dir > 0) bottomClaim else topClaim) == Claim.UNTESTED &&
+            (if (dir > 0) s.canForward else s.canBackward) == false
         if (says == false) {
             markEnd(dir, vp)
             return Step.BLOCKED
@@ -1083,6 +1186,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         val enough = max(STILL, goal * PROGRESS_SHARE)
         var progressed = false
         var touched = false
+        var dragged = false
 
         // A drag that gets nowhere usually means the end of the page, but it can also mean
         // the touch went somewhere else (a window of ours that was just closing, say).
@@ -1091,6 +1195,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             val at = offset
             val outcome = dragOnce(dir, want)
             if (outcome == Scroller.Outcome.FAILED) break
+            dragged = true
             if (epoch != startEpoch) {
                 publish()
                 return Step.FAILED
@@ -1109,9 +1214,11 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
             if (attempt == 0) delay(speed.endWaitMs)
         }
 
-        if (!progressed && !touched && says == true) {
-            // The page says it can scroll but dragging does nothing at all: something else
-            // is taking the touch. Ask the page to scroll itself instead.
+        // Where the drags left the page, does it still say it can go on?
+        val stillSays = snap?.let { says(it, dir) }
+        if (!progressed && says == true && (!touched || stillSays == true)) {
+            // The page says it can scroll but dragging gets (almost) nowhere: something else
+            // is taking the touch, or the page fights it. Ask the page to scroll itself.
             val at = offset
             withContext(NonCancellable) {
                 moving.withLock {
@@ -1134,12 +1241,36 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         }
 
         if (!progressed) {
+            // A drag that way got nowhere: it was right.
+            if (testing && dragged) holdClaim(dir)
             snap?.viewport?.let { markEnd(dir, it) }
             publish()
             return Step.BLOCKED
         }
+        if (testing) breakClaim(dir)
         publish()
         return Step.MOVED
+    }
+
+    /**
+     * Where to put the finger down for a drag between [top] and [bottom]: at the edge it
+     * starts from, across the middle of the page, unless something floating over the page is
+     * there (an add button, a toolbar), which would take the touch instead. Then a little to
+     * one side, or failing that, just past it.
+     */
+    private fun dragStart(vp: Box, dir: Int, top: Float, bottom: Float): Pair<Float, Float> {
+        val y = if (dir > 0) bottom else top
+        val obstacles = snap?.obstacles.orEmpty()
+        if (obstacles.isEmpty()) return vp.centerX to y
+        val margin = OBSTACLE_MARGIN_DP * density
+        fun blocked(x: Float, y: Float) = obstacles.any {
+            x >= it.left - margin && x <= it.right + margin && y >= it.top - margin && y <= it.bottom + margin
+        }
+        fun freeX(y: Float): Float? = DRAG_COLUMNS.map { vp.left + vp.width * it }.firstOrNull { !blocked(it, y) }
+        freeX(y)?.let { return it to y }
+        val across = obstacles.filter { y >= it.top - margin && y <= it.bottom + margin }
+        val past = if (dir > 0) across.minOf { it.top } - margin else across.maxOf { it.bottom } + margin
+        return (freeX(past) ?: vp.centerX) to past
     }
 
     /** One drag and one read of where the page ended up. FAILED when no drag could be made. */
@@ -1153,11 +1284,11 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 val (bandTop, bandBottom) = clearBand(vp, DRAG_PAD_DP * density)
                 val top = max(bandTop, SCREEN_EDGE_DP * density)
                 val bottom = min(bandBottom, screenHeight - SCREEN_EDGE_DP * density)
-                val room = bottom - top - scroller.slop
+                val (fromX, fromY) = dragStart(vp, dir, top, bottom)
+                val room = (if (dir > 0) fromY - top else bottom - fromY) - scroller.slop
                 if (room < MIN_ROOM_DP * density) return@withLock Scroller.Outcome.FAILED
 
                 val distance = min(min(want, room), vp.height * STEP_FRACTION)
-                val fromY = if (dir > 0) bottom else top
                 val toY = fromY - dir * (distance + scroller.slop)
                 host.hideMarks()
                 eventDy = 0
@@ -1165,7 +1296,7 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
                 movedSeen = false
                 gestureUntil = SystemClock.uptimeMillis() + speed.gestureMs + GESTURE_GRACE
                 touchesThisDrag = 0
-                val result = scroller.drag(vp.centerX, fromY, toY, speed)
+                val result = scroller.drag(fromX, fromY, toY, speed)
                 if (result != Scroller.Outcome.FAILED) {
                     settle()
                     integrate(read(fresh = true), if (result == Scroller.Outcome.COMPLETED) dir * distance else null)
@@ -1306,6 +1437,12 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
 
         private const val SAFE_PAD_DP = 28f
         private const val DRAG_PAD_DP = 16f
+
+        /** Keep the finger down at least this far from things floating over the page. */
+        private const val OBSTACLE_MARGIN_DP = 8f
+
+        /** Where across the page a drag may start, in order of preference (share of its width). */
+        private val DRAG_COLUMNS = floatArrayOf(0.5f, 0.3f, 0.7f, 0.15f, 0.85f)
         private const val SCREEN_EDGE_DP = 64f
         private const val MIN_ROOM_DP = 72f
         private const val MIN_MOVE_DP = 6f
@@ -1313,6 +1450,11 @@ class FindEngine(private val service: AccessibilityService, private val host: Ho
         private const val PINNED_MIN_MOVE_DP = 24f
 
         private const val EDGE = 4f
+
+
+        /** How much of the page beyond its edge must have been read before its saying it ends there counts as wrong. */
+
+        private const val CLAIM_SLACK_DP = 24f
         private const val STILL = 3f
         private const val PRUNE_LIMIT = 400
 

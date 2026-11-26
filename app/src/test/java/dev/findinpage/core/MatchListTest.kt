@@ -120,6 +120,22 @@ class MatchListTest {
     }
 
     @Test
+    fun realignFarNeedsTwoOccurrencesOfTheirOwnKindThatAgree() {
+        val list = MatchList()
+        list.merge(listOf(hit(1, 50f, 900f), hit(2, 50f, 1300f)), 0f)
+        // The estimate slipped 660px: too far for the near correction.
+        assertEquals(0f, list.realign(listOf(hit(1, 50f, 300f), hit(2, 50f, 700f)), -60f, 40f), 0.01f)
+        assertEquals(660f, list.realign(listOf(hit(1, 50f, 300f), hit(2, 50f, 700f)), -60f, 40f, wide = 2000f), 0.01f)
+        // One occurrence alone is not enough...
+        assertEquals(0f, list.realign(listOf(hit(1, 50f, 300f)), -60f, 40f, wide = 2000f), 0.01f)
+        // ...nor two that disagree.
+        assertEquals(0f, list.realign(listOf(hit(1, 50f, 300f), hit(2, 50f, 500f)), -60f, 40f, wide = 2000f), 0.01f)
+        // Text that is known in more than one place says nothing about which one this is.
+        list.merge(listOf(hit(1, 50f, 400f)), 3000f)
+        assertEquals(0f, list.realign(listOf(hit(1, 50f, 300f), hit(2, 50f, 700f)), -60f, 40f, wide = 2000f), 0.01f)
+    }
+
+    @Test
     fun tallBlockCutAtTheTopIsMatchedByItsBottomEdge() {
         val list = MatchList()
         // A coarse block 400px tall, fully visible, then scrolled so its top is cut at y=100.

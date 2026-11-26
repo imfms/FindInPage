@@ -83,4 +83,9 @@ class Snapshot(
     val pendingDetail: Boolean,
     /** The query is a regular expression that took too long on this screen's text; nothing was matched. */
     val slow: Boolean = false,
+    /**
+     * Things floating over the scrolling area that take a touch (an add button, say). A drag
+     * that starts on one of them does not reach the page.
+     */
+    val obstacles: List<Box> = emptyList(),
 )

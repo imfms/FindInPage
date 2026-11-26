@@ -48,6 +48,8 @@
     <string name="banner_not_found">整页都没有“%1$s”</string>
     <string name="banner_bottom">已到底部，%1$s。再按 ↓ 回到第 1 处</string>
     <string name="banner_top">已到顶部，%1$s。再按 ↑ 跳到最后一处</string>
+    <string name="banner_bottom_unread">已到底部，没找到“%1$s”，上面还有没读到的部分。再按 ↓ 往上接着找</string>
+    <string name="banner_top_unread">已到顶部，没找到“%1$s”，下面还有没读到的部分。再按 ↑ 往下接着找</string>
     <string name="banner_gave_up">已翻 %1$d 屏还没找到。再按一次继续</string>
     <string name="banner_unreadable">这个界面读不到文字</string>
     <string name="banner_bad_pattern">正则表达式不完整或有误</string>

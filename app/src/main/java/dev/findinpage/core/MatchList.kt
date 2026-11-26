@@ -166,8 +166,33 @@ class MatchList {
      * When the scroll distance was only estimated, known occurrences seen again land slightly
      * off their recorded place. Returns the correction to add to [offset] that puts them back,
      * or 0 when there is nothing to go by.
+     *
+     * Corrections up to [maxAbs] are taken from any occurrence. When the estimate may have
+     * slipped further, up to [wide]: then only from occurrences that are the one of their
+     * kind both on screen and among those known, and only when two or more of them agree,
+     * so that two different places with the same text are not taken for one.
      */
-    fun realign(hits: List<Hit>, offset: Float, maxAbs: Float): Float {
+    fun realign(hits: List<Hit>, offset: Float, maxAbs: Float, wide: Float = maxAbs): Float {
+        val near = realignNear(hits, offset, maxAbs)
+        if (near != 0f || wide <= maxAbs) return near
+        val onScreen = HashMap<Long, Int>()
+        for (h in hits) onScreen[h.key] = (onScreen[h.key] ?: 0) + 1
+        val diffs = ArrayList<Float>()
+        for (h in hits) {
+            if (h.partial || h.zone != Zone.SCROLL || h.boxes.isEmpty() || onScreen[h.key] != 1) continue
+            val known = byKey[h.key]?.filter { it.zone == Zone.SCROLL } ?: continue
+            val m = known.singleOrNull() ?: continue
+            val first = h.boxes[0]
+            if (abs(m.left - first.left) > LEFT_TOLERANCE) continue
+            val d = m.top - (first.top + offset)
+            if (abs(d) <= wide) diffs.add(d)
+        }
+        if (diffs.size < 2) return 0f
+        val median = diffs.sorted()[diffs.size / 2]
+        return if (diffs.all { abs(it - median) <= 3f }) median else 0f
+    }
+
+    private fun realignNear(hits: List<Hit>, offset: Float, maxAbs: Float): Float {
         val diffs = ArrayList<Float>()
         for (h in hits) {
             if (h.partial || h.zone != Zone.SCROLL || h.boxes.isEmpty()) continue

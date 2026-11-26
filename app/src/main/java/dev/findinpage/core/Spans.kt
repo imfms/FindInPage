@@ -24,6 +24,8 @@ class Spans {
 
     fun first(): Span? = items.firstOrNull()
 
+    fun last(): Span? = items.lastOrNull()
+
     /** Every stretch read so far, in page order. */
     fun all(): List<Span> = items.map { Span(it.from, it.to) }
 

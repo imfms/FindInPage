@@ -36,6 +36,9 @@ class ScreenReader(private val service: AccessibilityService) {
 
     private class Scrollable(val node: AccessibilityNodeInfo, val ancestors: Long, val bounds: Rect)
 
+    /** Something that takes a touch, and which scrollables it is inside (bits as in [TextNode.scrollers]). */
+    private class Touchable(val bounds: Rect, val scrollers: Long)
+
     private var lastWindowId = -1
 
     /**
@@ -49,7 +52,8 @@ class ScreenReader(private val service: AccessibilityService) {
 
         val texts = ArrayList<TextNode>()
         val scrollables = ArrayList<Scrollable>()
-        walk(root, texts, scrollables)
+        val touchables = ArrayList<Touchable>()
+        walk(root, texts, scrollables, touchables)
 
         val pick = pickContainer(scrollables, window)
         val container = if (pick >= 0) scrollables[pick] else null
@@ -133,6 +137,7 @@ class ScreenReader(private val service: AccessibilityService) {
             hits = hits,
             pendingDetail = pending,
             slow = slow,
+            obstacles = if (viewport != null) obstacles(touchables, viewport, containerBit) else emptyList(),
         )
         return Result(snapshot, container?.node)
     }
@@ -142,7 +147,7 @@ class ScreenReader(private val service: AccessibilityService) {
         val root = targetRoot() ?: return
         val texts = ArrayList<TextNode>()
         val scrollables = ArrayList<Scrollable>()
-        walk(root, texts, scrollables)
+        walk(root, texts, scrollables, ArrayList())
         for (s in scrollables) {
             Log.i(TAG, "tree scrollable ${s.node.className} ${s.bounds} actions=${s.node.actionList.map { it.id }}")
         }
@@ -182,7 +187,27 @@ class ScreenReader(private val service: AccessibilityService) {
     }
 
     /** Depth-first in drawing order, which for most layouts is reading order. */
-    private fun walk(root: AccessibilityNodeInfo, texts: MutableList<TextNode>, scrollables: MutableList<Scrollable>) {
+    /**
+     * What floats over the scrolling area and would take a touch meant for it: things that
+     * can be tapped, are not part of the scrolling content, and overlap it without covering
+     * it whole (what covers it whole holds it, like the window itself).
+     */
+    private fun obstacles(touchables: List<Touchable>, viewport: Rect, containerBit: Long): List<Box> {
+        val out = ArrayList<Box>()
+        for (t in touchables) {
+            if ((t.scrollers and containerBit) != 0L) continue
+            if (!Rect.intersects(t.bounds, viewport) || t.bounds.contains(viewport)) continue
+            out.add(Box(t.bounds.left.toFloat(), t.bounds.top.toFloat(), t.bounds.right.toFloat(), t.bounds.bottom.toFloat()))
+        }
+        return out
+    }
+
+    private fun walk(
+        root: AccessibilityNodeInfo,
+        texts: MutableList<TextNode>,
+        scrollables: MutableList<Scrollable>,
+        touchables: MutableList<Touchable>,
+    ) {
         class Frame(val node: AccessibilityNodeInfo, val depth: Int, val scrollers: Long)
 
         val stack = ArrayDeque<Frame>()
@@ -199,6 +224,10 @@ class ScreenReader(private val service: AccessibilityService) {
                 val bounds = Rect().also { node.getBoundsInScreen(it) }
                 scrollables.add(Scrollable(node, scrollers, bounds))
                 scrollers = scrollers or (1L shl (scrollables.size - 1))
+            }
+            if ((node.isClickable || node.isLongClickable) && touchables.size < MAX_TOUCHABLES) {
+                val bounds = Rect().also { node.getBoundsInScreen(it) }
+                if (!bounds.isEmpty) touchables.add(Touchable(bounds, scrollers))
             }
 
             val childCount = node.childCount
@@ -512,6 +541,9 @@ class ScreenReader(private val service: AccessibilityService) {
         private const val TAG = "FindInPage"
         private const val CHARACTER_KEY_SUFFIX = ".extra.DATA_TEXT_CHARACTER_LOCATION_KEY"
         private const val MAX_NODES = 6000
+        
+        /** Tappable things recorded per read; list rows count too, so leave room. */
+        private const val MAX_TOUCHABLES = 600
         private const val MAX_ANCHORS = 600
         private const val MAX_HITS = 500
         private const val MAX_DETAILED_NODES = 200

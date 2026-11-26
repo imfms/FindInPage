@@ -516,7 +516,12 @@ class FindService : AccessibilityService(), FindEngine.Host, FindBar.Listener, R
                         b.setTyping(false)
                         onPrev(was)
                     }
-                    "sweep" -> engine?.sweep()
+                    // As a long press on "next" does: the keyboard goes first.
+                    "sweep" -> bar?.let { b ->
+                        val was = b.typing
+                        b.setTyping(false)
+                        onScanAll(was)
+                    }
                     "results" -> showResults()
                     "stop" -> engine?.stop()
                     "tree" -> engine?.dumpTree()

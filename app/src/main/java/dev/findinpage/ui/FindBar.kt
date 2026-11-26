@@ -543,6 +543,8 @@ class FindBar(service: Context, private val wm: WindowManager, private val liste
                     FindEngine.Notice.NOT_FOUND -> ctx.getString(R.string.banner_not_found, s.query)
                     FindEngine.Notice.AT_BOTTOM -> ctx.getString(R.string.banner_bottom, total)
                     FindEngine.Notice.AT_TOP -> ctx.getString(R.string.banner_top, total)
+                    FindEngine.Notice.AT_BOTTOM_UNREAD_ABOVE -> ctx.getString(R.string.banner_bottom_unread, s.query)
+                    FindEngine.Notice.AT_TOP_UNREAD_BELOW -> ctx.getString(R.string.banner_top_unread, s.query)
                     FindEngine.Notice.GAVE_UP -> ctx.getString(R.string.banner_gave_up, s.pages)
                     FindEngine.Notice.UNREADABLE -> ctx.getString(R.string.banner_unreadable)
                     FindEngine.Notice.TOO_SLOW -> ctx.getString(R.string.banner_too_slow)
