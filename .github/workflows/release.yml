@@ -100,9 +100,11 @@ jobs:
         run: |
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
           "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee certs.txt
-          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' certs.txt)
+          # The wording before the digest differs between apksigner versions ("Signer #1", "V2 Signer").
+          # Every signer listed must be the release key.
+          actual=$(sed -n 's/^.*certificate SHA-256 digest: //p' certs.txt | sort -u)
           if [ "$actual" != "$RELEASE_CERT_SHA256" ]; then
-            echo "::error::Signed with the wrong key: $actual"; exit 1
+            echo "::error::Signed with the wrong key: ${actual:-none found}"; exit 1
           fi
 
       - name: Package and write the notes
