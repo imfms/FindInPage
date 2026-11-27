@@ -35,6 +35,8 @@ class MainActivity : Activity() {
                 FindService.instance?.syncSystemShortcut()
             }
         }
+        // Which build this is, for telling bug reports apart; selectable so it can be copied.
+        findViewById<TextView>(R.id.version).text = getString(R.string.main_version, BuildConfig.VERSION_NAME)
         findViewById<TextView>(R.id.demo).setOnClickListener {
             startActivity(Intent(this, DemoActivity::class.java))
         }

@@ -3,6 +3,33 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// The version comes from git, so releasing is just tagging. Built on tag vX.Y.Z it is X.Y.Z;
+// N commits later it is X.Y.Z-N-g<commit>, and uncommitted changes add -dirty. Before the first
+// tag it is 0.0.0-N-g<commit>. The version code is the number of commits, so it only ever grows.
+// -PversionName=... and -PversionCode=... override both (for building without git history).
+fun git(vararg args: String): String? = runCatching {
+    val run = providers.exec {
+        commandLine("git", *args)
+        workingDir = rootDir
+        isIgnoreExitValue = true
+    }
+    if (run.result.get().exitValue == 0) run.standardOutput.asText.get().trim().ifEmpty { null } else null
+}.getOrNull()
+
+if (git("rev-parse", "--is-shallow-repository") == "true") {
+    logger.warn("Shallow clone: the version worked out from git history will be wrong. Fetch the full history and tags.")
+}
+
+val commitCount: Int = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+
+val appVersionName: String = (findProperty("versionName") as String?)
+    ?: git("describe", "--tags", "--match", "v[0-9]*", "--dirty", "--always")?.let { described ->
+        if (described.startsWith("v")) described.removePrefix("v") else "0.0.0-$commitCount-g$described"
+    }
+    ?: "0.0.0"
+
+val appVersionCode: Int = (findProperty("versionCode") as String?)?.toInt() ?: commitCount
+
 android {
     namespace = "dev.findinpage"
     compileSdk = 36
@@ -11,8 +38,8 @@ android {
         applicationId = "dev.findinpage"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
 
     buildFeatures {

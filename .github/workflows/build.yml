@@ -18,7 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # The whole history and its tags: the version is worked out from them.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # JDK 17 is the oldest the build supports (see README); building with it keeps that true.
       - uses: actions/setup-java@v6

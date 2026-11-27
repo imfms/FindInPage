@@ -108,6 +108,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 The release build is signed with the debug key, which is only fit for installing on your own devices. To distribute it to others, first switch to your own signing config in `app/build.gradle.kts`.
 
+**The version is worked out from git; there is nothing to edit by hand.** Built on tag `vX.Y.Z` it is `X.Y.Z`; with each commit after the tag it becomes `X.Y.Z-N-g<commit>` (N being the number of commits since the tag), so you can tell at a glance it is a build in development and which version it is based on; uncommitted changes add `-dirty`. Before the first tag it is `0.0.0-N-g<commit>`. The version code is the number of commits, so it only ever grows. Releasing therefore takes nothing more than a tag. The version is shown at the bottom of the app's main screen. This needs the full git history and tags; without them (a shallow clone, a source archive) set them by hand with `-PversionName=… -PversionCode=…`.
+
 ## How it works
 
 The app is, at heart, an accessibility service (`FindService`). Only an accessibility service can do these three things: read the text other apps show, swipe the screen for the user, and draw over other apps without asking for a separate permission.
