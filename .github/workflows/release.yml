@@ -1,0 +1,149 @@
+name: Release
+
+# Run it from the Actions page ("Run workflow", give a version like 0.2.0), or push a tag like
+# v0.2.0. It tests, builds and signs the APK with the release key, checks the signature, then
+# tags the commit and publishes a GitHub release with the APK and its checksum attached.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like 0.2.0 (tagged v0.2.0)"
+        required: true
+      dry_run:
+        description: "Dry run: build, sign and check only; publish nothing"
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # SHA-256 of the release certificate. A build signed with anything else is not published.
+  RELEASE_CERT_SHA256: 6c7fb97481f0a4435e0c452f933655c4198a84f8c8eadece1031fa7f56e8437c
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The whole history and its tags: the version code and the release notes come from them.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Releases are made from main, not $GITHUB_REF"; exit 1
+            fi
+            v="${INPUT_VERSION#v}"
+          fi
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::A version looks like 1.2.3, not '$v'"; exit 1
+          fi
+          tag="v$v"
+          if [ "$GITHUB_EVENT_NAME" != "push" ] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists"; exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists"; exit 1
+          fi
+          latest=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -vx "$tag" | head -1 || true)
+          if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "$v" | sort -V | tail -1)" != "$v" -o "${latest#v}" = "$v" ]; then
+            echo "::error::$tag is not newer than $latest"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "previous=$latest" >> "$GITHUB_OUTPUT"
+
+      # JDK 17, as in the build workflow.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Unit tests
+        run: ./gradlew --console=plain :app:testDebugUnitTest
+
+      - name: Build and sign
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::error::The release key is missing from the repository's secrets"; exit 1
+          fi
+          export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RELEASE_STORE_FILE"
+          ./gradlew --console=plain :app:assembleRelease -PversionName="$VERSION"
+          rm -f "$RELEASE_STORE_FILE"
+
+      - name: Check the signature
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee certs.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' certs.txt)
+          if [ "$actual" != "$RELEASE_CERT_SHA256" ]; then
+            echo "::error::Signed with the wrong key: $actual"; exit 1
+          fi
+
+      - name: Package and write the notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          mkdir dist
+          apk="FindInPage-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/$apk"
+          (cd dist && sha256sum "$apk" > "$apk.sha256")
+          if [ -n "$PREVIOUS" ]; then range="$PREVIOUS..HEAD"; since="自 $PREVIOUS 以来 / Since $PREVIOUS"; else range="HEAD"; since="首个版本 / First release"; fi
+          {
+            echo "## 改动 / Changes"
+            echo
+            echo "$since:"
+            echo
+            git log --no-merges --format='- %s' $range
+            echo
+            echo "## 安装 / Install"
+            echo
+            echo "下载 \`$apk\` 安装。签名证书 SHA-256 / Signing certificate SHA-256:"
+            echo
+            echo "\`$RELEASE_CERT_SHA256\`"
+          } > dist/notes.md
+          cat dist/notes.md
+
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" "dist/FindInPage-$VERSION.apk" "dist/FindInPage-$VERSION.apk.sha256" \
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file dist/notes.md
+
+      - name: Keep the build (dry run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dry-run
+          path: dist/
+          retention-days: 7

@@ -99,16 +99,27 @@
 需要 JDK 17 及以上和 Android SDK（compileSdk 36）。
 
 ```sh
-./gradlew :app:assembleRelease      # 正式版，用调试密钥签名，可直接安装
+./gradlew :app:assembleRelease      # 正式版，有 keystore.properties 时用正式密钥签名，否则用调试密钥
 ./gradlew :app:assembleDebug        # 调试版，带日志和调试命令
 ./gradlew :app:testDebugUnitTest    # 单元测试
 
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-正式版用的是调试密钥，只适合自己装。要分发给别人，先在 `app/build.gradle.kts` 里换成自己的签名。
+**签名。** 正式版用项目根目录 `keystore.properties` 里指定的密钥签名（这个文件不进 git），格式：
+
+```properties
+storeFile=/path/to/release.jks
+storePassword=…
+keyAlias=…
+keyPassword=…
+```
+
+没有这个文件时正式版用调试密钥签名，只适合装在自己的设备上。正式密钥务必备份好：以后每个版本都必须用同一把密钥签名，丢了就没法给已安装的用户发更新。
 
 **版本号从 git 推算，不用手改。** 在标签 `vX.Y.Z` 上构建就是 `X.Y.Z`；标签之后每多一个提交，变成 `X.Y.Z-N-g提交号`（N 是标签之后的提交数），一看就知道是开发中的构建、基于哪个版本；有未提交的改动再加 `-dirty`。第一个标签之前是 `0.0.0-N-g提交号`。versionCode 取提交总数，只增不减。所以发版只需要打一个标签。版本号显示在应用主页底部。这需要完整的 git 历史和标签；没有的时候（浅克隆、源码包）可以用 `-PversionName=… -PversionCode=…` 手动指定。
+
+**发布。** 由 GitHub Actions 完成，不需要在本地构建上传：在仓库的 Actions 页面选 “Release”，点 “Run workflow”，填版本号（如 `0.2.0`）；也可以推送标签 `v0.2.0` 触发。工作流会检查版本号比已有的高、跑单元测试、用正式密钥构建签名、核对签名证书，然后打上标签并发布 Release，附上 APK 和它的 SHA-256。勾选 “Dry run” 则只构建和检查、不发布，APK 留在运行记录的附件里。正式密钥和密码存在仓库的 Actions Secrets 里：`RELEASE_KEYSTORE_BASE64`（密钥库文件的 base64）、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`。每次推送和 PR 另有一个构建工作流跑测试并构建 APK。
 
 ## 它是怎么工作的
 

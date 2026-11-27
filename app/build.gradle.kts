@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -30,6 +32,15 @@ val appVersionName: String = (findProperty("versionName") as String?)
 
 val appVersionCode: Int = (findProperty("versionCode") as String?)?.toInt() ?: commitCount
 
+// The release key: from keystore.properties next to this project (kept out of git), or from
+// environment variables (how the release workflow passes it). Without either, release builds
+// are signed with the debug key, which is only good for installing on your own devices.
+val keystoreFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply { if (keystoreFile.exists()) keystoreFile.inputStream().use { load(it) } }
+fun signing(key: String, env: String): String? =
+    keystoreProps.getProperty(key) ?: providers.environmentVariable(env).orNull?.ifEmpty { null }
+val releaseStoreFile: String? = signing("storeFile", "RELEASE_STORE_FILE")
+
 android {
     namespace = "dev.findinpage"
     compileSdk = 36
@@ -46,12 +57,21 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = signing("storePassword", "RELEASE_STORE_PASSWORD")
+                keyAlias = signing("keyAlias", "RELEASE_KEY_ALIAS")
+                keyPassword = signing("keyPassword", "RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so it can be installed straight onto a phone.
-            // Replace with a real signing config before distributing it to anyone else.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

@@ -99,16 +99,27 @@ An accessibility service can see everything on the screen, so here is plainly wh
 Requires JDK 17 or later and the Android SDK (compileSdk 36).
 
 ```sh
-./gradlew :app:assembleRelease      # release build, signed with the debug key, installs as is
+./gradlew :app:assembleRelease      # release build, signed with the release key if keystore.properties exists, else the debug key
 ./gradlew :app:assembleDebug        # debug build, with logging and debug commands
 ./gradlew :app:testDebugUnitTest    # unit tests
 
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build is signed with the debug key, which is only fit for installing on your own devices. To distribute it to others, first switch to your own signing config in `app/build.gradle.kts`.
+**Signing.** The release build is signed with the key named in `keystore.properties` at the project root (this file stays out of git), in this form:
+
+```properties
+storeFile=/path/to/release.jks
+storePassword=…
+keyAlias=…
+keyPassword=…
+```
+
+Without that file, the release build is signed with the debug key, which is only fit for installing on your own devices. Keep a safe copy of the release key: every future version must be signed with the same key, and without it no update can ever be shipped to people who have the app installed.
 
 **The version is worked out from git; there is nothing to edit by hand.** Built on tag `vX.Y.Z` it is `X.Y.Z`; with each commit after the tag it becomes `X.Y.Z-N-g<commit>` (N being the number of commits since the tag), so you can tell at a glance it is a build in development and which version it is based on; uncommitted changes add `-dirty`. Before the first tag it is `0.0.0-N-g<commit>`. The version code is the number of commits, so it only ever grows. Releasing therefore takes nothing more than a tag. The version is shown at the bottom of the app's main screen. This needs the full git history and tags; without them (a shallow clone, a source archive) set them by hand with `-PversionName=… -PversionCode=…`.
+
+**Releasing.** GitHub Actions does it; nothing is built locally and uploaded. On the repository's Actions page, choose "Release", click "Run workflow" and give a version (such as `0.2.0`); pushing a tag `v0.2.0` works too. The workflow checks the version is newer than any before it, runs the unit tests, builds and signs with the release key, checks the signing certificate, then tags the commit and publishes a release with the APK and its SHA-256 attached. Tick "Dry run" to only build and check, publishing nothing; the APK is then kept with the run as an artifact. The release key and its passwords live in the repository's Actions secrets: `RELEASE_KEYSTORE_BASE64` (the keystore file in base64), `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`. Separately, a build workflow runs the tests and builds the APKs on every push and pull request.
 
 ## How it works
 
